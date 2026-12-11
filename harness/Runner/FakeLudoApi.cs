@@ -33,6 +33,7 @@ public class FakeLudoApi : IDisposable
         public int AnimationsStatus = 200;      // status for GET /assets/animations (My Animations)
         public List<JsonObject> MyAnimations;   // the account's animations at the start (newest first)
         public int AccessoryStatus;             // non-zero: the accessory fit / attach answer this
+        public bool NotAnimatable;              // rigs fail the humanoid check (animatable false)
     }
 
     public class Request
@@ -65,6 +66,8 @@ public class FakeLudoApi : IDisposable
         "/assets/sprite/directional", "/assets/sprite/directional-stills", "/assets/image/upscale",
         "/assets/animation", "/assets/3d-model/animate-preset", "/assets/sprite/transfer-motion",
         "/assets/image/edit", "/assets/image/normal-map", "/assets/3d-model/image",
+        "/assets/3d-model/export", "/assets/tile", "/assets/tileset", "/assets/tileset/edit",
+        "/audio/transform", "/audio/extend", "/audio/same-style",
     };
 
     // Free synchronous POSTs: validated like the rest, answered at once, never a job.
@@ -394,6 +397,29 @@ public class FakeLudoApi : IDisposable
                 if (body["augment_prompt"]?.GetValueKind() == System.Text.Json.JsonValueKind.False && !has("duration"))
                     return (400, "'duration' is required when 'augment_prompt' is false");
                 return null;
+            case "/assets/tileset":
+                // createTileset's prepare: a terrain set needs tile_a, a lines set tile_b.
+                if (((string)body["kind"] ?? "terrain") == "terrain" ? !has("tile_a") : !has("tile_b"))
+                    return (400, ((string)body["kind"] ?? "terrain") == "terrain" ? "Error: tile_a is required for a terrain tileset" : "Error: tile_b is required for a lines tileset");
+                return null;
+            case "/assets/tileset/edit":
+                // Only a set the account made: anything else is a 404 before credits are held.
+                if (!((string)body["atlas_url"] ?? "").EndsWith("-atlas.webp")) return (404, "Tileset not found");
+                return null;
+            case "/assets/3d-model/export":
+                if ((string)body["format"] == "glb" && body["animations"] is not JsonArray { Count: > 0 })
+                    return (400, "Error: format glb needs animations");
+                if (body["animations"] is JsonArray { Count: > 0 } && (string)body["format"] is not ("glb" or "fbx"))
+                    return (400, "Error: animations go with format glb or fbx only");
+                return null;
+            case "/audio/transform":
+                // A sound effect or ambiance remix needs a prompt; a voice cannot be remixed.
+                if ((string)body["sample_type"] is "sfx" or "ambiance" && string.IsNullOrWhiteSpace((string)body["prompt"])) return (400, "Error: prompt is required to remix a sound effect or ambiance");
+                if ((string)body["sample_type"] == "speech") return (400, "Error: a voice cannot be remixed");
+                return null;
+            case "/audio/extend":
+                if ((string)body["sample_type"] == "speech") return (400, "Error: a voice cannot be extended");
+                return null;
             default:
                 return null;
         }
@@ -636,7 +662,7 @@ public class FakeLudoApi : IDisposable
                 return s;
             case "/assets/3d-model":
                 var m3 = new JsonObject { ["model_url"] = F($"{job.Id}-model.glb"), ["snapshots"] = new JsonArray(F($"{job.Id}-snap0.webp"), F($"{job.Id}-snap1.webp")) };
-                if (b["rig"] != null && (bool)b["rig"]) m3["rigged"] = true;
+                if (b["rig"] != null && (bool)b["rig"]) { m3["rigged"] = true; m3["animatable"] = !B.NotAnimatable; }
                 return m3;
             case "/assets/sprite/directional":
                 var sheets = new JsonArray();
@@ -669,7 +695,43 @@ public class FakeLudoApi : IDisposable
             case "/assets/image/upscale":
                 return new JsonObject { ["url"] = F($"{job.Id}-upscaled.png"), ["request_id"] = (string)b["request_id"], ["created_at"] = now };
             case "/assets/3d-model/rig":
-                return new JsonObject { ["model_url"] = F($"{job.Id}-rigged.glb"), ["rigged"] = true };
+                return new JsonObject { ["model_url"] = F($"{job.Id}-rigged.glb"), ["rigged"] = true, ["animatable"] = !B.NotAnimatable };
+            case "/assets/3d-model/export":
+                string format = (string)b["format"];
+                int clips = b["animations"] is JsonArray given ? given.Count : 0;
+                string fileType = format is "fbx" or "obj" ? "zip" : format;
+                return new JsonObject { ["file_url"] = F($"{job.Id}-export.{fileType}"), ["format"] = format, ["file_type"] = fileType, ["animations"] = format is "fbx" or "glb" ? clips : 0 };
+            case "/assets/tile":
+                int tiles = b["n"] == null ? 1 : (int)b["n"]!.GetValue<double>();
+                string grid = (string)b["grid"];
+                string type = (string)b["image_type"] ?? "texture";
+                if (grid != "square") type = type == "texture" ? "texture-iso" : type == "scatter-pattern" ? "scatter-pattern-iso" : "sprite-tiling-iso";
+                var tileArr = new JsonArray();
+                for (int i = 0; i < tiles; i++)
+                    tileArr.Add(new JsonObject { ["id"] = $"{job.Id}-t{i}", ["url"] = F($"{job.Id}-tile{i}.webp"), ["image_type"] = type, ["grid"] = grid, ["width"] = grid == "square" ? 1024 : 1472, ["height"] = grid == "square" ? 1024 : 736, ["prompt"] = (string)b["prompt"], ["created_at"] = now });
+                return tileArr;
+            case "/assets/tileset":
+            case "/assets/tileset/edit":
+                string setGrid = (string)b["grid"] ?? "square";
+                string kind = (string)b["kind"] ?? "terrain";
+                var cells = new JsonArray();
+                for (int i = 0; i < 16; i++)
+                {
+                    var cell = new JsonObject { ["row"] = i / 4, ["column"] = i % 4 };
+                    if (kind == "terrain")
+                        cell["corners"] = new JsonObject { ["top_left"] = (i & 1) != 0 ? "b" : "a", ["top_right"] = (i & 2) != 0 ? "b" : "a", ["bottom_right"] = (i & 4) != 0 ? "b" : "a", ["bottom_left"] = (i & 8) != 0 ? "b" : "a" };
+                    else
+                        cell["edges"] = new JsonObject { ["top"] = (i & 1) != 0, ["right"] = (i & 2) != 0, ["bottom"] = (i & 4) != 0, ["left"] = (i & 8) != 0 };
+                    cells.Add(cell);
+                }
+                var set = new JsonObject
+                {
+                    ["id"] = job.Id, ["atlas_url"] = F($"{job.Id}-atlas.webp"), ["preview_url"] = F($"{job.Id}-map.webp"),
+                    ["grid"] = setGrid, ["kind"] = kind, ["tile_width"] = setGrid == "square" ? 1024 : 1472, ["tile_height"] = setGrid == "square" ? 1024 : 736,
+                    ["transparent"] = kind == "terrain" ? b["tile_b"] == null : b["tile_a"] == null, ["tiles"] = cells, ["created_at"] = now,
+                };
+                if (normals) set["normal_map_url"] = F($"{job.Id}-atlas-normal.webp");
+                return set;
             case "/assets/3d-model/animate":
                 int variants = b["num_variants"] == null ? 4 : (int)b["num_variants"]!.GetValue<double>();
                 var anims = new JsonArray();
@@ -707,6 +769,12 @@ public class FakeLudoApi : IDisposable
             case ".gif":
                 ms.Write("GIF89a"u8); ms.Write(new byte[16]);
                 break;
+            case ".zip":
+                ms.Write(new byte[] { 0x50, 0x4B, 0x03, 0x04 }); ms.Write(new byte[26]);
+                break;
+            case ".stl":
+                ms.Write("solid model"u8); ms.Write(new byte[16]);
+                break;
             default:
                 ms.Write(UnityEngine.FakeImage.Png(64, 64));
                 break;
@@ -726,7 +794,7 @@ public class FakeLudoApi : IDisposable
         ctx.Response.StatusCode = 200;
         ctx.Response.ContentType = Path.GetExtension(name) switch
         {
-            ".webp" => "image/webp", ".mp3" => "audio/mpeg", ".glb" => "model/gltf-binary", ".mp4" => "video/mp4", ".gif" => "image/gif", _ => "image/png",
+            ".webp" => "image/webp", ".mp3" => "audio/mpeg", ".glb" => "model/gltf-binary", ".mp4" => "video/mp4", ".gif" => "image/gif", ".zip" => "application/zip", ".stl" => "model/stl", _ => "image/png",
         };
         ctx.Response.ContentLength64 = bytes.Length;
         await ctx.Response.OutputStream.WriteAsync(bytes);

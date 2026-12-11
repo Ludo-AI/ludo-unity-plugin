@@ -21,7 +21,7 @@ public class LudoAIPlugin : EditorWindow
     // Release version, sent on every API request as x-ludo-tool-version so Ludo can see
     // which builds are still in use. Bump it with every change under Assets/ (and the
     // README and package name to match): tools/check-version.py enforces this.
-    public const string PluginVersion = "1.0.8";
+    public const string PluginVersion = "1.0.9";
 
     // API key and URL for making requests to Ludo AI
     private string apiKey = ""; // API key loaded from EditorPrefs - user must input their own key
@@ -48,15 +48,15 @@ public class LudoAIPlugin : EditorWindow
     private TabState currentTab = TabState.Sprites;
 
     // Model tab sub-state
-    private enum ModelTabState { Create, Rig, Animate, Directional }
+    private enum ModelTabState { Create, Rig, Animate, Directional, Export }
     private ModelTabState currentModelTab = ModelTabState.Create;
 
     // Sprite tab sub-state
-    private enum SpriteTabState { Image, ImageToSpritesheet, Upscale, Edit }
+    private enum SpriteTabState { Image, ImageToSpritesheet, Upscale, Edit, Tileset }
     private SpriteTabState currentSpriteTab = SpriteTabState.Image;
 
     // Audio tab sub-state
-    private enum AudioTabState { SoundEffect, Music, Voice, Speech, SpeechPreset }
+    private enum AudioTabState { SoundEffect, Music, Voice, Speech, SpeechPreset, FromSample }
     private AudioTabState currentAudioTab = AudioTabState.SoundEffect;
 
     private GeneratedSprite selectedSprite = null;
@@ -131,7 +131,9 @@ public class LudoAIPlugin : EditorWindow
     private int model3DTargetFaces = 50000;
     private int model3DTextureSize = 2048;
     private string model3DTextureType = "pbr";
-    private string model3DModel = "prop"; // prop | hero (hero takes the front image only)
+    private string model3DModel = "prop"; // prop | hero | low-poly; every model takes the back view
+    // Low Poly brings any higher target down to this many faces.
+    private const int LowPolyMaxFaces = 10000;
     private bool model3DRig = false;      // also rig it in the same call
     private string model3DCreateJointNaming = "mixamo";
     private Generated3DModel current3DModel = null;
@@ -153,7 +155,7 @@ public class LudoAIPlugin : EditorWindow
 
     // 3D Animate Variables
     private string model3DAnimateModelInput = "";
-    private string model3DAnimatePrompt = "walking";
+    private string model3DAnimatePrompt = "breathing gently";
     private string model3DAnimateMode = "rot_trans";
     private int model3DAnimateNumVariants = 4;
     private bool model3DAnimateLoop = true;
@@ -167,6 +169,29 @@ public class LudoAIPlugin : EditorWindow
     private bool model3DAnimateMirror = false;
     private List<AnimationClip3D> current3DAnimations = new List<AnimationClip3D>();
     private Vector2 model3DAnimateScrollPosition;
+    // The model the candidates above were made for: an export with them needs that model.
+    private string current3DAnimationsModel = "";
+
+    // Export 3D (POST /assets/3d-model/export, free): a GLB to FBX / OBJ / ..., or a rigged
+    // model with its animation clips written into one FBX or GLB.
+    private string exportModelInput = "";
+    private string exportFormat = "fbx";
+    private List<ExportAnimation> exportAnimations = new List<ExportAnimation>();
+    private string exportAnimationUrlInput = "";
+    private Export3DResult currentExport = null;
+    private Vector2 exportScrollPosition;
+    private const int ExportMaxAnimations = 30;
+    private readonly string[] exportFormatOptions = { "fbx", "obj", "glb", "stl", "ply", "off" };
+    private readonly string[] exportFormatLabels = { "FBX (with rig and animations)", "OBJ (static)", "GLB (add animations)", "STL (geometry only)", "PLY (geometry only)", "OFF (geometry only)" };
+    private readonly string[] exportFormatHints =
+    {
+        "A zip of the FBX and its texture maps. A rigged model keeps its skeleton and skin, and the animations below are written into it: Unity imports them as clips of one model. Keeps the quads of a Low Poly model.",
+        "A zip of the static OBJ, its MTL and its texture maps. Keeps the quads of a Low Poly model.",
+        "One GLB of the rigged model with the animations below in it. Needs at least one animation: without them the GLB you have is already the file.",
+        "The geometry alone, no textures.",
+        "The geometry alone, no textures.",
+        "The geometry alone, no textures."
+    };
 
     // Directional Sprites Variables (render a 3D model into one sheet or still per direction)
     private string directionalModelInput = "";
@@ -199,6 +224,16 @@ public class LudoAIPlugin : EditorWindow
     private bool spritesheetSaveNormals = false;
     // use_pixel_grid: true (the API's default) packs a sheet on a detected pixel grid.
     private bool spritesheetUsePixelGrid = true;
+    // snap_colors: how a pixel-art sheet's colours are snapped to a palette (ignored on other art).
+    private string spritesheetSnapColors = "adaptive";
+    private readonly string[] snapColorsOptions = { "adaptive", "strict", "off" };
+    private readonly string[] snapColorsLabels = { "Adaptive", "Strict", "Off" };
+    private readonly string[] snapColorsHints =
+    {
+        "The input frames' colours, plus the few new colours the animation needs for effects.",
+        "Only the input frames' colours: an effect such as fire or a glow takes the nearest of them.",
+        "The colours as the video model drew them."
+    };
     private bool soundEffectLoop = false;
     private bool musicLoop = false;
     private const string NormalMapSuffix = "_normal";
@@ -226,8 +261,10 @@ public class LudoAIPlugin : EditorWindow
     private int upscaleSourceWidth = 0;  // 0 = not known yet
     private int upscaleSourceHeight = 0;
     private GeneratedImage currentUpscaledImage = null;
-    // The source must be below this on its longest side; the result is capped at it.
+    // The source must be below this on its longest side...
     private const int UpscaleMaxSide = 2048;
+    // ...and must be at most this many pixels (width x height), whatever its shape.
+    private const long UpscaleMaxPixels = 3000000;
     private const int MaxUploadBytes = 15 * 1024 * 1024;
     private Vector2 upscaleScrollPosition;
 
@@ -265,6 +302,34 @@ public class LudoAIPlugin : EditorWindow
     private int pixelArtPaletteSize = 16;      // at most this many colours (2-256)
     private PixelArtResult currentPixelArt = null;
 
+    // Tileset: seamless base tiles (POST /assets/tile, 0.5 credits each), then a 16-tile set
+    // built from them (POST /assets/tileset, 1 credit), changed as a whole with one sentence
+    // (POST /assets/tileset/edit, 1 credit).
+    private string tileGrid = "square";
+    private string tilePrompt = "";
+    private string tileImageType = "texture";
+    private string tileArtStyle = "Any style";
+    private string tileReference = "";
+    private int tileCount = 1;
+    private List<TileResult> currentTiles = new List<TileResult>();
+    private string tilesetKind = "terrain";
+    private string tilesetTileA = "";
+    private string tilesetTileB = "";
+    private string tilesetTransition = "";
+    private string tilesetShape = "default"; // "default" leaves it out
+    private bool tilesetSaveNormals = false;
+    private string tilesetEditPrompt = "";
+    private TilesetResult currentTileset = null;
+    private Vector2 tilesetScrollPosition;
+    private readonly string[] tileGridOptions = { "square", "diamond", "diamond-true" };
+    private readonly string[] tileGridLabels = { "Square (top-down)", "Diamond (2:1 isometric)", "Diamond (true isometric)" };
+    private readonly string[] tileImageTypeOptions = { "texture", "sprite-tiling-horizontal", "sprite-tiling-vertical", "scatter-pattern" };
+    private readonly string[] tileImageTypeLabels = { "Ground (seamless texture)", "Line strip, horizontal", "Line strip, vertical", "Scattered elements" };
+    private readonly string[] tilesetKindOptions = { "terrain", "lines" };
+    private readonly string[] tilesetKindLabels = { "Terrain (A blends into B)", "Lines (a line over a ground)" };
+    private readonly string[] tilesetShapeOptions = { "default", "natural", "smooth", "jagged", "rounded", "sharp" };
+    private readonly string[] tilesetShapeLabels = { "Default", "Natural", "Smooth", "Jagged", "Rounded", "Sharp" };
+
     // Audio Generation Variables
     private string soundEffectDescription = "";
     private float soundEffectDuration = 0f;
@@ -273,13 +338,45 @@ public class LudoAIPlugin : EditorWindow
 
     private string musicDescription = "";
     private string musicLyrics = "";
+    private int musicDuration = 0; // 0 = auto; otherwise a multiple of 10 up to MusicMaxSeconds
     private bool musicAugment = true;
     private GeneratedAudio currentMusic = null;
 
     // Server limits (API audio round): over-limit text is a 400, never truncated.
     private const int VoiceTextMax = 100;
-    private const int SpeechTextMax = 250;
+    private const int SpeechTextMax = 1000;
     private const int DeliveryMax = 50;
+    private const float SoundEffectMaxSeconds = 20f;
+    private const int MusicMaxSeconds = 300;
+    // Audio is billed on what is generated (Dec 2026): these rates, rounded to 0.1 credits.
+    private const float SoundEffectCreditsPerSecond = 0.2f;
+    private const float SpeechCloneCreditsPer1000Chars = 10f;
+    private const float SpeechPresetCreditsPer1000Chars = 5f;
+    private const float SpeechMinCredits = 0.5f;
+
+    // From a Sample: Remix (POST /audio/transform), Extend (/audio/extend) and Same Style
+    // (/audio/same-style) start from audio you have. A Ludo audio URL sends its type and
+    // lyrics along, so "Use as Sample" on a result is the best start.
+    private string sampleMode = "remix";
+    private string sampleInput = "";
+    private string sampleType = "auto";   // "auto" leaves sample_type out: the API detects it
+    private string samplePrompt = "";
+    private string sampleLyrics = "";
+    private int sampleDuration = 0;       // Extend: total length; Same Style: the new piece's length
+    private float sampleStrength = 0.5f;
+    private bool sampleLoop = false;
+    private bool sampleAugment = true;
+    private GeneratedAudio currentSampleAudio = null;
+    private readonly string[] sampleModeOptions = { "remix", "extend", "same_style" };
+    private readonly string[] sampleModeLabels = { "Remix", "Extend", "Same Style" };
+    private readonly string[] sampleModeHints =
+    {
+        "A variation of the sample that keeps its length and shape, e.g. \"turn this into a metal version\". A voice cannot be remixed.",
+        "The sample continued seamlessly to a longer total length. Only the part added is charged. A voice cannot be extended.",
+        "A new piece in the sample's style, e.g. \"tense boss fight\". A voice as the sample gives a song sung in that voice."
+    };
+    private readonly string[] sampleTypeOptions = { "auto", "sfx", "ambiance", "music", "speech" };
+    private readonly string[] sampleTypeLabels = { "Detect from the audio", "Sound Effect", "Ambiance", "Music", "Voice / Speech" };
 
     private string voiceDescription = "";
     private string voiceText = "";
@@ -294,7 +391,7 @@ public class LudoAIPlugin : EditorWindow
     private GeneratedAudio currentSpeech = null;
 
     private string speechPresetText = "";
-    private string speechPresetVoiceId = "Serious woman";
+    private string speechPresetVoiceId = "Rachel";
     private string speechPresetEmotion = "Default";
     private string speechPresetDelivery = "";
     private string speechPresetLanguage = "auto";
@@ -364,12 +461,13 @@ public class LudoAIPlugin : EditorWindow
     private readonly string[] spritesheetImageTypeOptions ={ "sprite", "sprite-vfx", "item-icon", "ui_asset", "logo", "sprite-tiling-horizontal", "sprite-tiling-vertical", "parallax_layer", "tile", "texture", "portrait", "card-art" };
     
     private readonly int[] textureSizeOptions = { 1024, 2048 };
-    private readonly string[] model3DModelOptions = { "prop", "hero" };
-    private readonly string[] model3DModelLabels = { "Prop (4 credits)", "Hero (15 credits)" };
+    private readonly string[] model3DModelOptions = { "prop", "hero", "low-poly" };
+    private readonly string[] model3DModelLabels = { "Prop (4 credits)", "Hero (15 credits)", "Low Poly (10 credits)" };
     private readonly string[] model3DModelHints =
     {
-        "Low-cost, good for everyday props and environment pieces. Takes an optional back view.",
-        "Highly detailed, accurate 3D for close-up assets. Slower; front image only (no back view)."
+        "Low-cost, good for everyday props and environment pieces.",
+        "Highly detailed, accurate 3D for close-up assets. Slower.",
+        "Clean, game-ready quad meshes with artist-style topology, up to 10,000 faces. A GLB stores triangles: Export 3D as FBX or OBJ to get the quads."
     };
     private readonly string[] textureTypeOptions = { "pbr", "simple", "none" };
     private readonly string[] model3DRigTypeOptions = { "general", "humanoid", "game", "humanoid_template", "humanoid_template_hands" };
@@ -388,7 +486,8 @@ public class LudoAIPlugin : EditorWindow
     
     private readonly string[] voiceTypeOptions = { "human", "non-human" };
     // Two voice families (API 0.x audio round): descriptive voices take `emotion`, first-name voices take `delivery`.
-    private readonly string[] voicePresetOptions = { "Serious woman", "Wise woman", "Calm woman", "Fast-paced woman", "Calm young girl", "Expressive teen girl", "Calm teen girl", "Sweet girl", "Patient man", "Determined man", "Young elegant man", "Teen boy", "Friendly man", "Deep voice man", "Rachel", "Aria", "Roger", "Sarah", "Laura", "Charlie", "George", "Callum", "River", "Liam", "Charlotte", "Alice", "Matilda", "Will", "Jessica", "Eric", "Chris", "Brian", "Daniel", "Lily", "Bill" };
+    // First-name voices first, as the API lists them (Nov 30 2026).
+    private readonly string[] voicePresetOptions = { "Rachel", "Aria", "Roger", "Sarah", "Laura", "Charlie", "George", "Callum", "River", "Liam", "Charlotte", "Alice", "Matilda", "Will", "Jessica", "Eric", "Chris", "Brian", "Daniel", "Lily", "Bill", "Serious woman", "Wise woman", "Calm woman", "Fast-paced woman", "Calm young girl", "Expressive teen girl", "Calm teen girl", "Sweet girl", "Patient man", "Determined man", "Young elegant man", "Teen boy", "Friendly man", "Deep voice man" };
     private static readonly HashSet<string> descriptiveVoiceIds = new HashSet<string> { "Serious woman", "Wise woman", "Calm woman", "Fast-paced woman", "Calm young girl", "Expressive teen girl", "Calm teen girl", "Sweet girl", "Patient man", "Determined man", "Young elegant man", "Teen boy", "Friendly man", "Deep voice man" };
     private static bool IsDescriptiveVoice(string id) { return descriptiveVoiceIds.Contains(id); }
     private readonly string[] emotionOptions = { "Default", "Happy", "Sad", "Angry", "Fearful", "Disgusted", "Surprised", "Neutral" };
@@ -608,6 +707,8 @@ public class LudoAIPlugin : EditorWindow
             currentModelTab = ModelTabState.Animate;
         if (GUILayout.Toggle(currentModelTab == ModelTabState.Directional, "Directional Sprites (BETA)", EditorStyles.toolbarButton))
             currentModelTab = ModelTabState.Directional;
+        if (GUILayout.Toggle(currentModelTab == ModelTabState.Export, "Export 3D", EditorStyles.toolbarButton))
+            currentModelTab = ModelTabState.Export;
         GUILayout.EndHorizontal();
 
         GUILayout.Space(10);
@@ -625,6 +726,9 @@ public class LudoAIPlugin : EditorWindow
                 break;
             case ModelTabState.Directional:
                 DrawDirectionalSpritesUI();
+                break;
+            case ModelTabState.Export:
+                DrawExport3DModelUI();
                 break;
         }
     }
@@ -678,8 +782,7 @@ public class LudoAIPlugin : EditorWindow
 
         GUILayout.Space(10);
 
-        // Optional back view: the model's back follows it instead of being invented (prop only)
-        GUI.enabled = model3DModel != "hero";
+        // Optional back view: the model's back follows it instead of being invented (every model)
         GUILayout.BeginHorizontal();
         GUILayout.Label("Back View (optional):");
         if (GUILayout.Button("Select Back View", GUILayout.Width(150)))
@@ -696,19 +799,16 @@ public class LudoAIPlugin : EditorWindow
                 }
             }
         }
-        GUI.enabled = model3DModel != "hero" && !string.IsNullOrEmpty(model3DBackImageUrl);
+        GUI.enabled = !string.IsNullOrEmpty(model3DBackImageUrl);
         if (GUILayout.Button("Clear", GUILayout.Width(60)))
         {
             model3DBackImageUrl = "";
         }
-        GUI.enabled = model3DModel != "hero";
+        GUI.enabled = true;
         GUILayout.EndHorizontal();
 
         model3DBackImageUrl = EditorGUILayout.TextField(model3DBackImageUrl);
-        GUI.enabled = true;
-        GUILayout.Label(model3DModel == "hero"
-            ? "Hero takes the front image only: the back view is not sent."
-            : "The same subject seen from behind, at the same scale, pose and style. Only a back view works: a side or three-quarter view distorts the model. No extra cost.", EditorStyles.helpBox);
+        GUILayout.Label("The same subject seen from behind, at the same scale, pose and style. Only a back view works: a side or three-quarter view distorts the model. No extra cost.", EditorStyles.helpBox);
 
         GUILayout.Space(10);
 
@@ -727,8 +827,15 @@ public class LudoAIPlugin : EditorWindow
 
         GUILayout.Space(10);
 
-        GUILayout.Label($"Target Face Count: {model3DTargetFaces}");
-        model3DTargetFaces = (int)EditorGUILayout.Slider(model3DTargetFaces, 1000, 200000);
+        // Low Poly shows (and sends) at most its cap, but the target set for the other models is kept.
+        int maxFaces = model3DModel == "low-poly" ? LowPolyMaxFaces : 200000;
+        int shownFaces = Math.Min(model3DTargetFaces, maxFaces);
+        GUILayout.Label($"Target Face Count: {shownFaces}");
+        int slid = (int)EditorGUILayout.Slider(shownFaces, 1000, maxFaces);
+        if (slid != shownFaces) model3DTargetFaces = slid;
+        GUILayout.Label(model3DModel == "low-poly"
+            ? "Low Poly makes at most 10,000 faces. The count is a target: the mesh can come out a few percent over."
+            : "A target, not a cap: the mesh can come out a few percent over.", EditorStyles.miniLabel);
 
         GUILayout.Space(10);
 
@@ -804,7 +911,9 @@ public class LudoAIPlugin : EditorWindow
 
             if (current3DModel.Rigged)
             {
-                GUILayout.Label("This model is rigged: animate it, or render it as Directional Sprites.", EditorStyles.helpBox);
+                GUILayout.Label(current3DModel.Animatable == false
+                    ? NotAnimatableNote
+                    : "This model is rigged: animate it, or render it as Directional Sprites.", EditorStyles.helpBox);
                 if (GUILayout.Button("Use for Animation", GUILayout.Height(30)))
                 {
                     model3DAnimateModelInput = current3DModel.ModelUrl;
@@ -826,9 +935,19 @@ public class LudoAIPlugin : EditorWindow
                 UseForDirectionalSprites(current3DModel.ModelUrl, null);
             }
 
+            GUILayout.Space(5);
+
+            if (GUILayout.Button("Export (FBX, OBJ, ...)", GUILayout.Height(30)))
+            {
+                UseForExport(current3DModel.ModelUrl, null);
+            }
+
             GUILayout.EndVertical();
         }
     }
+
+    // A rig that failed the humanoid check still works, but clips and Directional Sprites refuse it.
+    private const string NotAnimatableNote = "This model is rigged, but it did not pass the humanoid check: Animation Clips, My Animations and Directional Sprites refuse it. Animate 3D from a text description can still give it idle motions.";
 
     private void DrawStartingImage()
     {
@@ -1041,6 +1160,10 @@ public class LudoAIPlugin : EditorWindow
 
             GUILayout.Label($"Model URL: {currentRigged3DModel.ModelUrl}");
             GUILayout.Label($"Rigged: {currentRigged3DModel.Rigged}");
+            if (currentRigged3DModel.Animatable == false)
+            {
+                GUILayout.Label(NotAnimatableNote, EditorStyles.helpBox);
+            }
 
             GUILayout.Space(10);
 
@@ -1065,6 +1188,13 @@ public class LudoAIPlugin : EditorWindow
             {
                 UseForDirectionalSprites(currentRigged3DModel.ModelUrl, null);
             }
+
+            GUILayout.Space(5);
+
+            if (GUILayout.Button("Export (FBX, OBJ, ...)", GUILayout.Height(30)))
+            {
+                UseForExport(currentRigged3DModel.ModelUrl, null);
+            }
             GUI.enabled = true;
 
             GUILayout.EndVertical();
@@ -1088,7 +1218,7 @@ public class LudoAIPlugin : EditorWindow
             MessageType.Warning);
         GUILayout.Space(5);
         GUILayout.Label(
-            "Generate text-driven skeletal animations for an already-rigged GLB. Returned clips are animation-only (skeleton + clip, no mesh): download the rigged model and fuse clips in Unity.",
+            "Animate an already-rigged GLB: retarget an Animation Clip or one of My Animations onto it, or make idle motions from a text description. Returned clips are animation-only (skeleton + clip, no mesh): download them, or use Export 3D to get the model with its clips in one FBX.",
             EditorStyles.helpBox);
 
         GUILayout.Space(10);
@@ -1136,7 +1266,10 @@ public class LudoAIPlugin : EditorWindow
         bool animateReady;
         if (model3DAnimateSource == "prompt")
         {
-            GUILayout.Label("Motion Prompt:");
+            EditorGUILayout.HelpBox(
+                "Experimental, and only good for idle motions (breathing, swaying, bobbing) on a model that is not a humanoid: a creature, a prop, a plant. Walks, attacks and other actions do not come out right. For a humanoid character, use an Animation Clip or My Animation instead. Check each candidate's preview before using it. 0.5 credits.",
+                MessageType.Info);
+            GUILayout.Label("Idle Motion (e.g. \"breathing gently\", \"swaying in the wind\"):");
             model3DAnimatePrompt = EditorGUILayout.TextField(model3DAnimatePrompt);
 
             GUILayout.Space(5);
@@ -1197,7 +1330,7 @@ public class LudoAIPlugin : EditorWindow
         {
             GUILayout.Label($"Animation Candidates ({current3DAnimations.Count}):", EditorStyles.boldLabel);
             GUILayout.Label(
-                "Each candidate is an animation-only GLB. Download the ones you like and use them with your rigged mesh.",
+                "Each candidate is an animation-only GLB. Download the ones you like and use them with your rigged mesh, or export the model with them as one FBX.",
                 EditorStyles.helpBox);
 
             GUILayout.Space(5);
@@ -1206,6 +1339,21 @@ public class LudoAIPlugin : EditorWindow
             {
                 EditorCoroutineUtility.StartCoroutineOwnerless(DownloadAll3DAnimations());
             }
+
+            GUI.enabled = !string.IsNullOrEmpty(current3DAnimationsModel);
+            if (GUILayout.Button("Export Model with These Animations (FBX)", GUILayout.Height(28)))
+            {
+                var clips = new List<ExportAnimation>();
+                for (int i = 0; i < current3DAnimations.Count && clips.Count < ExportMaxAnimations; i++)
+                {
+                    AnimationClip3D clip = current3DAnimations[i];
+                    if (string.IsNullOrEmpty(clip.GlbUrl)) continue;
+                    clips.Add(new ExportAnimation { Url = clip.GlbUrl, Name = ExportClipName(clip, i) });
+                }
+                UseForExport(current3DAnimationsModel, clips);
+                exportFormat = "fbx";
+            }
+            GUI.enabled = true;
 
             GUILayout.Space(5);
 
@@ -1255,7 +1403,7 @@ public class LudoAIPlugin : EditorWindow
                 if (GUILayout.Button("Use for Directional Sprites", GUILayout.Height(26)))
                 {
                     // The clip is made for the model it was animated from: hand over both.
-                    UseForDirectionalSprites(model3DAnimateModelInput, clip.GlbUrl);
+                    UseForDirectionalSprites(string.IsNullOrEmpty(current3DAnimationsModel) ? model3DAnimateModelInput : current3DAnimationsModel, clip.GlbUrl);
                 }
                 GUI.enabled = true;
 
@@ -1268,6 +1416,236 @@ public class LudoAIPlugin : EditorWindow
         GUILayout.EndScrollView();
     }
 
+    // ============================
+    // ======== EXPORT 3D =========
+    // ============================
+    // POST /assets/3d-model/export, free: a GLB as FBX (with its rig, and animation clips
+    // written into it), OBJ, STL, PLY or OFF, or a rigged GLB with its clips in one file.
+
+    private void UseForExport(string modelUrl, List<ExportAnimation> animations)
+    {
+        exportModelInput = modelUrl ?? "";
+        exportAnimations = animations ?? new List<ExportAnimation>();
+        if (exportAnimations.Count > 0 && exportFormat != "fbx" && exportFormat != "glb") exportFormat = "fbx";
+        currentExport = null;
+        currentTab = TabState.Models;
+        currentModelTab = ModelTabState.Export;
+        statusMessage = exportAnimations.Count > 0
+            ? $"Model and {exportAnimations.Count} animation(s) loaded into Export 3D."
+            : "Model loaded into Export 3D.";
+    }
+
+    private static string ExportClipName(AnimationClip3D clip, int index)
+    {
+        string name = !string.IsNullOrEmpty(clip.ClipName) ? clip.ClipName : $"animation_{index + 1}";
+        if (clip.Mirror && !name.EndsWith("-mirror")) name += "-mirror";
+        return name.Length > 80 ? name.Substring(0, 80) : name;
+    }
+
+    private string FreeAnimationName()
+    {
+        for (int n = exportAnimations.Count + 1; ; n++)
+        {
+            string name = $"animation_{n}";
+            if (!exportAnimations.Exists(a => a.Name == name)) return name;
+        }
+    }
+
+    private bool ExportTakesAnimations() { return exportFormat == "fbx" || exportFormat == "glb"; }
+
+    private void DrawExport3DModelUI()
+    {
+        exportScrollPosition = GUILayout.BeginScrollView(exportScrollPosition);
+
+        GUILayout.Label("Export 3D Model", EditorStyles.boldLabel);
+        GUILayout.Space(5);
+        GUILayout.Label("Turn a GLB into an FBX, OBJ or other format, or write a rigged model's animation clips into one file. Free.", EditorStyles.helpBox);
+
+        GUILayout.Space(10);
+
+        GUILayout.BeginHorizontal();
+        GUILayout.Label("Model URL or Base64 GLB:");
+        if (GUILayout.Button("Select from Project", GUILayout.Width(150)))
+        {
+            string loaded = LoadGlbFromProjectAsDataUri();
+            if (!string.IsNullOrEmpty(loaded))
+            {
+                exportModelInput = loaded;
+                exportAnimations.Clear();
+                statusMessage = "GLB loaded from project for export";
+            }
+        }
+        GUILayout.EndHorizontal();
+        string editedModel = EditorGUILayout.TextField(exportModelInput);
+        if (editedModel != exportModelInput)
+        {
+            exportModelInput = editedModel;
+            exportAnimations.Clear(); // clips are made for one model
+        }
+
+        if (currentRigged3DModel != null && !string.IsNullOrEmpty(currentRigged3DModel.ModelUrl) && currentRigged3DModel.ModelUrl != exportModelInput)
+        {
+            if (GUILayout.Button("Use Rigged Model", GUILayout.Height(24))) UseForExport(currentRigged3DModel.ModelUrl, null);
+        }
+        else if (current3DModel != null && !string.IsNullOrEmpty(current3DModel.ModelUrl) && current3DModel.ModelUrl != exportModelInput)
+        {
+            if (GUILayout.Button("Use Created Model", GUILayout.Height(24))) UseForExport(current3DModel.ModelUrl, null);
+        }
+
+        GUILayout.Space(10);
+
+        int formatIndex = Array.IndexOf(exportFormatOptions, exportFormat);
+        if (formatIndex < 0) formatIndex = 0;
+        formatIndex = EditorGUILayout.Popup("Format:", formatIndex, exportFormatLabels);
+        exportFormat = exportFormatOptions[formatIndex];
+        GUILayout.Label(exportFormatHints[formatIndex], EditorStyles.helpBox);
+
+        if (ExportTakesAnimations())
+        {
+            GUILayout.Space(5);
+            GUILayout.Label($"Animations ({exportAnimations.Count}/{ExportMaxAnimations}):", EditorStyles.boldLabel);
+            GUILayout.Label("Clips made for this model by Animate 3D (any source). A clip made for another model, or for this one before it was rigged again, is refused.", EditorStyles.miniLabel);
+            int remove = -1;
+            for (int i = 0; i < exportAnimations.Count; i++)
+            {
+                GUILayout.BeginHorizontal();
+                exportAnimations[i].Name = EditorGUILayout.TextField(exportAnimations[i].Name ?? "");
+                if (exportAnimations[i].Name.Length > 80) exportAnimations[i].Name = exportAnimations[i].Name.Substring(0, 80);
+                if (GUILayout.Button("Remove", GUILayout.Width(70))) remove = i;
+                GUILayout.EndHorizontal();
+            }
+            if (remove >= 0) exportAnimations.RemoveAt(remove);
+
+            GUILayout.Label("Animation GLB URL (the glb_url of an Animate 3D result):", EditorStyles.miniLabel);
+            GUILayout.BeginHorizontal();
+            exportAnimationUrlInput = EditorGUILayout.TextField(exportAnimationUrlInput);
+            GUI.enabled = !string.IsNullOrWhiteSpace(exportAnimationUrlInput) && exportAnimations.Count < ExportMaxAnimations;
+            if (GUILayout.Button("Add Animation", GUILayout.Width(120)))
+            {
+                exportAnimations.Add(new ExportAnimation { Url = exportAnimationUrlInput.Trim(), Name = FreeAnimationName() });
+                exportAnimationUrlInput = "";
+            }
+            GUI.enabled = true;
+            GUILayout.EndHorizontal();
+            if (current3DAnimations != null && current3DAnimations.Count > 0 && current3DAnimationsModel == exportModelInput)
+            {
+                if (GUILayout.Button($"Add the Animate 3D Candidates ({current3DAnimations.Count})", GUILayout.Height(24)))
+                {
+                    for (int i = 0; i < current3DAnimations.Count && exportAnimations.Count < ExportMaxAnimations; i++)
+                    {
+                        string url = current3DAnimations[i].GlbUrl;
+                        if (string.IsNullOrEmpty(url) || exportAnimations.Exists(a => a.Url == url)) continue;
+                        exportAnimations.Add(new ExportAnimation { Url = url, Name = ExportClipName(current3DAnimations[i], i) });
+                    }
+                }
+            }
+        }
+
+        GUILayout.Space(10);
+
+        bool needsAnimations = exportFormat == "glb" && exportAnimations.Count == 0;
+        if (needsAnimations) GUILayout.Label("GLB export adds animations: add at least one.", EditorStyles.helpBox);
+        GUI.enabled = !isProcessing && !string.IsNullOrEmpty(exportModelInput) && !needsAnimations;
+        if (GUILayout.Button("Export 3D Model (free)", GUILayout.Height(30)))
+        {
+            isProcessing = true;
+            statusMessage = "Exporting 3D model...";
+            EditorCoroutineUtility.StartCoroutineOwnerless(Export3DModel());
+        }
+        GUI.enabled = true;
+
+        GUILayout.Space(10);
+        GUILayout.Label($"Status: {statusMessage}");
+        GUILayout.Space(10);
+
+        if (currentExport != null && !string.IsNullOrEmpty(currentExport.FileUrl))
+        {
+            GUILayout.Label("Exported File:", EditorStyles.boldLabel);
+            GUILayout.BeginVertical("box");
+            string type = ExportFileExtension(currentExport);
+            GUILayout.Label($"{(currentExport.Format ?? exportFormat).ToUpperInvariant()} ({type})" + (currentExport.Animations > 0 ? $", {currentExport.Animations} animation(s)" : ""));
+            if (type == "zip")
+            {
+                GUILayout.Label("A zip of the model and its texture images: unzip it into your Assets folder and Unity imports it.", EditorStyles.helpBox);
+            }
+            if (GUILayout.Button("Save Exported File", GUILayout.Height(28)))
+            {
+                EditorCoroutineUtility.StartCoroutineOwnerless(DownloadAndSaveFile(currentExport.FileUrl, "Save Exported 3D Model", $"Model_{DateTime.Now:yyyyMMdd_HHmmss}", type, "Exported 3D model"));
+            }
+            GUILayout.EndVertical();
+        }
+
+        GUILayout.EndScrollView();
+    }
+
+    private static string ExportFileExtension(Export3DResult result)
+    {
+        string type = !string.IsNullOrEmpty(result.FileType) ? result.FileType : result.Format;
+        if (string.IsNullOrEmpty(type)) type = ExtensionFromUrl(result.FileUrl, "bin");
+        return type.ToLowerInvariant();
+    }
+
+    private IEnumerator Export3DModel()
+    {
+        var payload = new Dictionary<string, object>
+        {
+            ["model"] = exportModelInput,
+            ["format"] = exportFormat
+        };
+        if (ExportTakesAnimations() && exportAnimations.Count > 0)
+        {
+            // The API refuses two clips with the same name: every clip gets one of its own.
+            var clips = new List<Dictionary<string, object>>();
+            var used = new HashSet<string>();
+            for (int i = 0; i < exportAnimations.Count; i++)
+            {
+                var a = exportAnimations[i];
+                string name = string.IsNullOrWhiteSpace(a.Name) ? $"animation_{i + 1}" : a.Name.Trim();
+                string unique = name;
+                for (int n = 2; !used.Add(unique); n++)
+                {
+                    string suffix = "_" + n;
+                    unique = (name.Length + suffix.Length > 80 ? name.Substring(0, 80 - suffix.Length) : name) + suffix;
+                }
+                clips.Add(new Dictionary<string, object> { ["animation_url"] = a.Url, ["name"] = unique });
+            }
+            payload["animations"] = clips;
+        }
+
+        var job = new EditorHttpResult();
+        yield return RunApiJob("/assets/3d-model/export", payload, "Exporting 3D model", job);
+
+        if (!job.Success)
+        {
+            statusMessage = FormatEditorHttpError("exporting 3D model", job);
+            Debug.LogError($"[LudoAIPlugin] {statusMessage}");
+            EditorUtility.DisplayDialog("Export 3D Error", statusMessage, "OK");
+            isProcessing = false;
+            yield break;
+        }
+
+        try
+        {
+            var result = JsonConvert.DeserializeObject<Export3DResult>(job.Body);
+            if (result != null && !string.IsNullOrEmpty(result.FileUrl))
+            {
+                currentExport = result;
+                statusMessage = "Exported! Save the file to your project.";
+            }
+            else
+            {
+                statusMessage = "The export response contained no file.";
+                EditorUtility.DisplayDialog("Export 3D Error", statusMessage, "OK");
+            }
+        }
+        catch (Exception e)
+        {
+            statusMessage = $"Error reading the export: {e.Message}";
+            Debug.LogError($"[LudoAIPlugin] {statusMessage}");
+            EditorUtility.DisplayDialog("Export 3D Error", statusMessage, "OK");
+        }
+        isProcessing = false;
+    }
     // ============================
     // === DIRECTIONAL SPRITES ====
     // ============================
@@ -2702,6 +3080,13 @@ public class LudoAIPlugin : EditorWindow
     // ====== UPSCALE IMAGE =======
     // ============================
 
+    // The API's own check: at most 3 megapixels and under 2048px on the longest side.
+    // An unknown size (0) goes through; the server has the last word.
+    private static bool CanUpscale(int width, int height)
+    {
+        return Mathf.Max(width, height) < UpscaleMaxSide && (long)width * height <= UpscaleMaxPixels;
+    }
+
     private void UseForUpscale(string url, int width, int height)
     {
         upscaleImageInput = url ?? "";
@@ -2718,7 +3103,7 @@ public class LudoAIPlugin : EditorWindow
 
         GUILayout.Label("Upscale Image", EditorStyles.boldLabel);
         GUILayout.Space(5);
-        GUILayout.Label("The same picture at a higher resolution: up to 4x, capped at 2048px on the longest side. The source must be under 2048px. 0.5 credits. The upscaled image is a new image; the original is kept.", EditorStyles.helpBox);
+        GUILayout.Label("The same picture at a higher resolution: up to 4x, to at most about 3.1 megapixels. The source must be at most 3 megapixels (e.g. 1700x1700 or 2000x1500) and under 2048px on its longest side. 0.5 credits. The upscaled image is a new image; the original is kept.", EditorStyles.helpBox);
 
         GUILayout.Space(10);
 
@@ -2749,11 +3134,13 @@ public class LudoAIPlugin : EditorWindow
             upscaleSourceWidth = upscaleSourceHeight = 0; // a pasted image: the server checks the size
         }
 
-        bool tooLarge = Mathf.Max(upscaleSourceWidth, upscaleSourceHeight) >= UpscaleMaxSide;
+        bool tooLong = Mathf.Max(upscaleSourceWidth, upscaleSourceHeight) >= UpscaleMaxSide;
+        bool tooLarge = !CanUpscale(upscaleSourceWidth, upscaleSourceHeight);
         if (upscaleSourceWidth > 0)
         {
+            string why = tooLong ? "at 2048px or more on its longest side" : "over 3 megapixels";
             GUILayout.Label(tooLarge
-                ? $"This image is {upscaleSourceWidth}x{upscaleSourceHeight}: at 2048px or more on its longest side it cannot be upscaled."
+                ? $"This image is {upscaleSourceWidth}x{upscaleSourceHeight}: {why}, it cannot be upscaled."
                 : $"Source: {upscaleSourceWidth}x{upscaleSourceHeight}", tooLarge ? EditorStyles.helpBox : EditorStyles.miniLabel);
         }
 
@@ -2837,7 +3224,7 @@ public class LudoAIPlugin : EditorWindow
     }
 
     // Upscaling wants the original pixels, so unlike the 3D upload path this neither
-    // resizes nor re-encodes: the file goes as it is, with its size read for the 2048 check.
+    // resizes nor re-encodes: the file goes as it is, with its size read for the size check.
     private string LoadImageFileUnchangedAsDataUri(string path, out int width, out int height)
     {
         width = height = 0;
@@ -3362,7 +3749,8 @@ public class LudoAIPlugin : EditorWindow
     }
 
     // Downloads an image result and saves it as PNG (Unity does not import WebP).
-    private IEnumerator DownloadAndSaveImageUrl(string url, string dialogTitle, string baseName, string what, string normalMapUrl = null)
+    // `onSaved` (optional) gets the saved file's path, after its normal map.
+    private IEnumerator DownloadAndSaveImageUrl(string url, string dialogTitle, string baseName, string what, string normalMapUrl = null, Action<string> onSaved = null)
     {
         string savedPath = null;
         UnityWebRequest www = UnityWebRequest.Get(url);
@@ -3396,6 +3784,7 @@ public class LudoAIPlugin : EditorWindow
             EditorUtility.DisplayDialog("Save Error", $"Failed to save {what}: {e.Message}", "OK");
         }
         if (savedPath != null) yield return SaveNormalMapNextTo(normalMapUrl, savedPath);
+        if (savedPath != null && onSaved != null) onSaved(savedPath);
     }
 
     // The normal map of a saved file goes next to it, as <name>_normal.png.
@@ -3537,6 +3926,8 @@ public class LudoAIPlugin : EditorWindow
             currentSpriteTab = SpriteTabState.Upscale;
         if (GUILayout.Toggle(currentSpriteTab == SpriteTabState.Edit, "Edit Image", EditorStyles.toolbarButton))
             currentSpriteTab = SpriteTabState.Edit;
+        if (GUILayout.Toggle(currentSpriteTab == SpriteTabState.Tileset, "Tileset", EditorStyles.toolbarButton))
+            currentSpriteTab = SpriteTabState.Tileset;
         GUILayout.EndHorizontal();
 
         GUILayout.Space(10);
@@ -3555,9 +3946,381 @@ public class LudoAIPlugin : EditorWindow
             case SpriteTabState.Edit:
                 DrawEditImageUI();
                 break;
+            case SpriteTabState.Tileset:
+                DrawTilesetUI();
+                break;
         }
     }
 
+    // ============================
+    // ========= TILESET ==========
+    // ============================
+
+    private static string IndexLabel(string[] options, string[] labels, string value)
+    {
+        int i = Array.IndexOf(options, value);
+        return i >= 0 ? labels[i] : value;
+    }
+
+    // Which tile slot a tile type is for: a ground is terrain A or B, a line part is B.
+    private static bool IsLineTile(string imageType)
+    {
+        return !string.IsNullOrEmpty(imageType) && !imageType.StartsWith("texture");
+    }
+
+    private void DrawTilesetUI()
+    {
+        tilesetScrollPosition = GUILayout.BeginScrollView(tilesetScrollPosition);
+
+        GUILayout.Label("Tileset", EditorStyles.boldLabel);
+        GUILayout.Space(5);
+        GUILayout.Label("A 16-tile set for a 2D map, every arrangement the map needs, so edges and corners fall into place: 1. make a seamless tile for each terrain (or the line), 2. build the set from them, 3. change the whole set with one sentence if you like.", EditorStyles.helpBox);
+
+        GUILayout.Space(5);
+        int gridIndex = Array.IndexOf(tileGridOptions, tileGrid);
+        if (gridIndex < 0) gridIndex = 0;
+        gridIndex = EditorGUILayout.Popup("Map Grid:", gridIndex, tileGridLabels);
+        tileGrid = tileGridOptions[gridIndex];
+        GUILayout.Label("Square tiles are 1024x1024; 2:1 isometric diamonds 1472x736; true isometric 1376x774. A diamond tile is transparent outside its shape. The tiles of a set must be made for its grid.", EditorStyles.miniLabel);
+
+        // ---- 1. Base tiles
+        GUILayout.Space(10);
+        GUILayout.Label("1. Make a Base Tile", EditorStyles.boldLabel);
+        GUILayout.BeginVertical("box");
+        int typeIndex = Array.IndexOf(tileImageTypeOptions, tileImageType);
+        if (typeIndex < 0) typeIndex = 0;
+        typeIndex = EditorGUILayout.Popup("Tile:", typeIndex, tileImageTypeLabels);
+        tileImageType = tileImageTypeOptions[typeIndex];
+        GUILayout.Label(typeIndex == 0
+            ? "A ground that repeats with no seams, one per terrain (grass, sand, water...)."
+            : "The line of a Lines set (a road, river, fence, wall) on a transparent background: a strip along it, or the separate elements it is made of (rocks, bushes).", EditorStyles.miniLabel);
+        GUILayout.Label(typeIndex == 0 ? "Description (e.g. \"mossy cobblestones\"):" : "Description (e.g. \"a wooden picket fence\"):");
+        tilePrompt = EditorGUILayout.TextField(tilePrompt);
+
+        bool hasReference = !string.IsNullOrEmpty(tileReference);
+        GUI.enabled = !hasReference;
+        int styleIndex = Array.IndexOf(artStyleOptions, CurrentArtStyle(tileArtStyle));
+        if (styleIndex < 0) styleIndex = 0;
+        styleIndex = EditorGUILayout.Popup("Art Style:", styleIndex, artStyleOptions);
+        tileArtStyle = artStyleOptions[styleIndex];
+        GUI.enabled = true;
+
+        GUILayout.BeginHorizontal();
+        GUILayout.Label("Style Reference (optional, replaces the art style):");
+        if (GUILayout.Button("Select from Project", GUILayout.Width(150)))
+        {
+            string path = EditorUtility.OpenFilePanel("Select Style Reference", "Assets", "png,jpg,jpeg,webp");
+            if (!string.IsNullOrEmpty(path))
+            {
+                string dataUri = LoadImageFileAsDataUri(path);
+                if (!string.IsNullOrEmpty(dataUri)) tileReference = dataUri;
+            }
+        }
+        GUILayout.EndHorizontal();
+        tileReference = EditorGUILayout.TextField(tileReference);
+
+        tileCount = EditorGUILayout.IntSlider("Candidates:", tileCount, 1, 4);
+
+        GUI.enabled = !isProcessing && !string.IsNullOrWhiteSpace(tilePrompt);
+        string tileCredits = (tileCount * 0.5f).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+        if (GUILayout.Button(tileCount == 1 ? "Make Tile (0.5 credits)" : $"Make Tiles ({tileCredits} credits)", GUILayout.Height(28)))
+        {
+            isProcessing = true;
+            statusMessage = "Making tiles...";
+            EditorCoroutineUtility.StartCoroutineOwnerless(CreateTiles());
+        }
+        GUI.enabled = true;
+
+        if (currentTiles.Count > 0)
+        {
+            GUILayout.Space(5);
+            foreach (var tile in currentTiles.ToArray())
+            {
+                GUILayout.BeginHorizontal("box");
+                Texture2D preview = RemoteTexture(tile.Url);
+                if (preview != null) GUILayout.Label(preview, GUILayout.Width(80), GUILayout.Height(80));
+                else GUILayout.Label("Loading...", GUILayout.Width(80), GUILayout.Height(80));
+                GUILayout.BeginVertical();
+                GUILayout.Label($"{tile.ImageType} ({tile.Grid})", EditorStyles.miniLabel);
+                if (!IsLineTile(tile.ImageType))
+                {
+                    if (GUILayout.Button("Use as Terrain A / Ground", GUILayout.Height(20))) { tilesetTileA = tile.Url; tileGrid = tile.Grid ?? tileGrid; }
+                    if (GUILayout.Button("Use as Terrain B", GUILayout.Height(20))) { tilesetTileB = tile.Url; tilesetKind = "terrain"; tileGrid = tile.Grid ?? tileGrid; }
+                }
+                else if (GUILayout.Button("Use as the Line", GUILayout.Height(20)))
+                {
+                    tilesetTileB = tile.Url;
+                    tilesetKind = "lines";
+                    tileGrid = tile.Grid ?? tileGrid;
+                }
+                if (GUILayout.Button("Save Tile", GUILayout.Height(20)))
+                {
+                    EditorCoroutineUtility.StartCoroutineOwnerless(DownloadAndSaveImageUrl(tile.Url, "Save Tile", $"Tile_{DateTime.Now:yyyyMMdd_HHmmss}", "Tile"));
+                }
+                GUILayout.EndVertical();
+                GUILayout.EndHorizontal();
+            }
+        }
+        GUILayout.EndVertical();
+
+        // ---- 2. The set
+        GUILayout.Space(10);
+        GUILayout.Label("2. Build the Tileset", EditorStyles.boldLabel);
+        GUILayout.BeginVertical("box");
+        int kindIndex = Array.IndexOf(tilesetKindOptions, tilesetKind);
+        if (kindIndex < 0) kindIndex = 0;
+        kindIndex = EditorGUILayout.Popup("Kind:", kindIndex, tilesetKindLabels);
+        tilesetKind = tilesetKindOptions[kindIndex];
+        bool lines = tilesetKind == "lines";
+        GUILayout.Label(lines
+            ? "The line over the ground, in every dead end, straight, turn, T and crossing: tiles matched by their sides. Without a ground the set is a transparent overlay."
+            : "Terrain A blending into terrain B: tiles matched by their corners. Without terrain B the tiles are cut out there, transparent (floors over a void, islands).", EditorStyles.miniLabel);
+
+        DrawTileSlot(lines ? "Ground (optional):" : "Terrain A:", ref tilesetTileA, "Select Tile A");
+        DrawTileSlot(lines ? "Line:" : "Terrain B (optional):", ref tilesetTileB, "Select Tile B");
+
+        GUILayout.Label(lines ? "How the set is built from the line (optional, e.g. \"stone posts at the corners\"):" : "Boundary (e.g. \"white sea foam\", \"a low stone curb\"):");
+        tilesetTransition = EditorGUILayout.TextField(tilesetTransition);
+
+        int shapeIndex = Array.IndexOf(tilesetShapeOptions, tilesetShape);
+        if (shapeIndex < 0) shapeIndex = 0;
+        shapeIndex = EditorGUILayout.Popup("Outline:", shapeIndex, tilesetShapeLabels);
+        tilesetShape = tilesetShapeOptions[shapeIndex];
+
+        tilesetSaveNormals = EditorGUILayout.Toggle("Normal Map", tilesetSaveNormals);
+        if (tilesetSaveNormals) GUILayout.Label(NormalMapHint("One map of the whole atlas, free."), EditorStyles.helpBox);
+
+        bool slotsReady = lines ? !string.IsNullOrEmpty(tilesetTileB) : !string.IsNullOrEmpty(tilesetTileA);
+        GUI.enabled = !isProcessing && slotsReady;
+        if (GUILayout.Button("Build Tileset (1 credit)", GUILayout.Height(30)))
+        {
+            isProcessing = true;
+            statusMessage = "Building the tileset...";
+            EditorCoroutineUtility.StartCoroutineOwnerless(CreateTileset());
+        }
+        GUI.enabled = true;
+        GUILayout.EndVertical();
+
+        GUILayout.Space(10);
+        GUILayout.Label($"Status: {statusMessage}");
+        GUILayout.Space(10);
+
+        // ---- 3. The result, and edits
+        if (currentTileset != null && !string.IsNullOrEmpty(currentTileset.AtlasUrl))
+        {
+            GUILayout.Label("Tileset:", EditorStyles.boldLabel);
+            GUILayout.BeginVertical("box");
+            GUILayout.BeginHorizontal();
+            Texture2D atlas = RemoteTexture(currentTileset.AtlasUrl);
+            if (atlas != null) GUILayout.Label(atlas, GUILayout.Width(200), GUILayout.Height(200 * Mathf.Max(1, currentTileset.TileHeight) / (float)Mathf.Max(1, currentTileset.TileWidth)));
+            if (!string.IsNullOrEmpty(currentTileset.PreviewUrl))
+            {
+                Texture2D map = RemoteTexture(currentTileset.PreviewUrl);
+                if (map != null) GUILayout.Label(map, GUILayout.Width(200), GUILayout.Height(200));
+            }
+            GUILayout.EndHorizontal();
+            GUILayout.Label($"{IndexLabel(tilesetKindOptions, tilesetKindLabels, currentTileset.Kind)}, {IndexLabel(tileGridOptions, tileGridLabels, currentTileset.Grid)}: 16 tiles of {currentTileset.TileWidth}x{currentTileset.TileHeight} on a 4 x 4 atlas" + (currentTileset.Transparent ? ", with transparent parts" : ""), EditorStyles.miniLabel);
+            GUILayout.Label("Saving writes the atlas as PNG and, next to it, <name>.tiles.json: each tile's row and column with its corner terrains or line sides, for your autotile or Rule Tile setup. In the Sprite Editor, slice the atlas with Grid By Cell Count, 4 x 4.", EditorStyles.helpBox);
+            if (GUILayout.Button("Save Tileset", GUILayout.Height(28)))
+            {
+                TilesetResult toSave = currentTileset;
+                EditorCoroutineUtility.StartCoroutineOwnerless(DownloadAndSaveImageUrl(toSave.AtlasUrl, "Save Tileset Atlas", $"Tileset_{DateTime.Now:yyyyMMdd_HHmmss}", "Tileset atlas", toSave.NormalMapUrl, path => SaveTilesetLayout(toSave, path)));
+            }
+
+            GUILayout.Space(5);
+            GUILayout.Label("Change the whole set (e.g. \"cover the ground in snow\", \"replace the curb with a hedge\"):");
+            tilesetEditPrompt = EditorGUILayout.TextField(tilesetEditPrompt);
+            GUI.enabled = !isProcessing && !string.IsNullOrWhiteSpace(tilesetEditPrompt);
+            if (GUILayout.Button("Edit Tileset (1 credit)", GUILayout.Height(28)))
+            {
+                isProcessing = true;
+                statusMessage = "Editing the tileset...";
+                EditorCoroutineUtility.StartCoroutineOwnerless(EditTileset());
+            }
+            GUI.enabled = true;
+            GUILayout.Label("The result is a new set whose tiles fit together the same way, so it drops into a map painted with this one. Save this one first to keep it.", EditorStyles.miniLabel);
+            GUILayout.EndVertical();
+        }
+
+        GUILayout.EndScrollView();
+    }
+
+    private void DrawTileSlot(string label, ref string value, string pickTitle)
+    {
+        GUILayout.BeginHorizontal();
+        GUILayout.Label(label);
+        if (GUILayout.Button(pickTitle, GUILayout.Width(110)))
+        {
+            string path = EditorUtility.OpenFilePanel(pickTitle, "Assets", "png,jpg,jpeg,webp");
+            if (!string.IsNullOrEmpty(path))
+            {
+                int w, h;
+                // The pixels as they are: a resized tile would no longer repeat seamlessly.
+                string dataUri = LoadImageFileUnchangedAsDataUri(path, out w, out h);
+                if (!string.IsNullOrEmpty(dataUri)) value = dataUri;
+            }
+        }
+        GUI.enabled = !string.IsNullOrEmpty(value);
+        if (GUILayout.Button("Clear", GUILayout.Width(50))) value = "";
+        GUI.enabled = true;
+        GUILayout.EndHorizontal();
+        value = EditorGUILayout.TextField(value);
+    }
+
+    private IEnumerator CreateTiles()
+    {
+        var payload = new Dictionary<string, object>
+        {
+            ["grid"] = tileGrid,
+            ["prompt"] = tilePrompt.Trim(),
+            ["image_type"] = tileImageType,
+            ["n"] = tileCount
+        };
+        if (!string.IsNullOrEmpty(tileReference))
+        {
+            string reference = NormalizeImageInputForApi(tileReference);
+            if (string.IsNullOrEmpty(reference))
+            {
+                statusMessage = "Failed to prepare the style reference.";
+                EditorUtility.DisplayDialog("Tile Error", statusMessage, "OK");
+                isProcessing = false;
+                yield break;
+            }
+            payload["reference_image"] = reference;
+        }
+        else
+        {
+            payload["art_style"] = CurrentArtStyle(tileArtStyle);
+        }
+
+        var job = new EditorHttpResult();
+        yield return RunApiJob("/assets/tile", payload, "Making tiles", job);
+        if (!job.Success)
+        {
+            statusMessage = FormatEditorHttpError("making tiles", job);
+            Debug.LogError($"[LudoAIPlugin] {statusMessage}");
+            EditorUtility.DisplayDialog("Tile Error", statusMessage, "OK");
+            isProcessing = false;
+            yield break;
+        }
+        try
+        {
+            var tiles = JsonConvert.DeserializeObject<List<TileResult>>(job.Body);
+            tiles = tiles?.FindAll(t => t != null && !string.IsNullOrEmpty(t.Url));
+            if (tiles != null && tiles.Count > 0)
+            {
+                currentTiles = tiles;
+                // A tile made for the set fills its slot at once.
+                TileResult first = tiles[0];
+                if (IsLineTile(first.ImageType)) { tilesetTileB = first.Url; tilesetKind = "lines"; }
+                else if (string.IsNullOrEmpty(tilesetTileA)) tilesetTileA = first.Url;
+                else if (tilesetKind == "terrain" && string.IsNullOrEmpty(tilesetTileB)) tilesetTileB = first.Url;
+                statusMessage = tiles.Count == 1 ? "Tile ready: build the tileset with it." : $"{tiles.Count} tiles ready: pick one for each slot.";
+            }
+            else
+            {
+                statusMessage = "The tile response contained no tile.";
+                EditorUtility.DisplayDialog("Tile Error", statusMessage, "OK");
+            }
+        }
+        catch (Exception e)
+        {
+            statusMessage = $"Error reading the tiles: {e.Message}";
+            Debug.LogError($"[LudoAIPlugin] {statusMessage}");
+            EditorUtility.DisplayDialog("Tile Error", statusMessage, "OK");
+        }
+        isProcessing = false;
+    }
+
+    private IEnumerator CreateTileset()
+    {
+        var payload = new Dictionary<string, object>
+        {
+            ["grid"] = tileGrid,
+            ["kind"] = tilesetKind
+        };
+        if (!string.IsNullOrEmpty(tilesetTileA)) payload["tile_a"] = tilesetTileA.Trim();
+        if (!string.IsNullOrEmpty(tilesetTileB)) payload["tile_b"] = tilesetTileB.Trim();
+        if (!string.IsNullOrWhiteSpace(tilesetTransition)) payload["transition"] = tilesetTransition.Trim();
+        if (tilesetShape != "default") payload["shape"] = tilesetShape;
+        if (tilesetSaveNormals) payload["save_normals"] = true;
+        yield return RunTilesetJob("/assets/tileset", payload, "Building the tileset", "building the tileset");
+    }
+
+    private IEnumerator EditTileset()
+    {
+        var payload = new Dictionary<string, object>
+        {
+            ["atlas_url"] = currentTileset.AtlasUrl,
+            ["prompt"] = tilesetEditPrompt.Trim()
+        };
+        if (tilesetSaveNormals) payload["save_normals"] = true;
+        yield return RunTilesetJob("/assets/tileset/edit", payload, "Editing the tileset", "editing the tileset");
+    }
+
+    private IEnumerator RunTilesetJob(string endpoint, Dictionary<string, object> payload, string progressLabel, string action)
+    {
+        var job = new EditorHttpResult();
+        yield return RunApiJob(endpoint, payload, progressLabel, job);
+        if (!job.Success)
+        {
+            statusMessage = FormatEditorHttpError(action, job);
+            Debug.LogError($"[LudoAIPlugin] {statusMessage}");
+            EditorUtility.DisplayDialog("Tileset Error", statusMessage, "OK");
+            isProcessing = false;
+            yield break;
+        }
+        try
+        {
+            var tileset = JsonConvert.DeserializeObject<TilesetResult>(job.Body);
+            if (tileset != null && !string.IsNullOrEmpty(tileset.AtlasUrl))
+            {
+                currentTileset = tileset;
+                statusMessage = "Tileset ready: save it to your project.";
+            }
+            else
+            {
+                statusMessage = "The tileset response contained no atlas.";
+                EditorUtility.DisplayDialog("Tileset Error", statusMessage, "OK");
+            }
+        }
+        catch (Exception e)
+        {
+            statusMessage = $"Error reading the tileset: {e.Message}";
+            Debug.LogError($"[LudoAIPlugin] {statusMessage}");
+            EditorUtility.DisplayDialog("Tileset Error", statusMessage, "OK");
+        }
+        isProcessing = false;
+    }
+
+    // <atlas>.tiles.json next to the saved atlas: what an autotile or Rule Tile setup is built from.
+    private void SaveTilesetLayout(TilesetResult tileset, string atlasPath)
+    {
+        try
+        {
+            var layout = new JObject
+            {
+                ["atlas"] = Path.GetFileName(atlasPath),
+                ["grid"] = tileset.Grid,
+                ["kind"] = tileset.Kind,
+                ["tile_width"] = tileset.TileWidth,
+                ["tile_height"] = tileset.TileHeight,
+                ["columns"] = 4,
+                ["rows"] = 4,
+                ["transparent"] = tileset.Transparent,
+                ["tiles"] = tileset.Tiles ?? new JArray()
+            };
+            string path = Path.Combine(Path.GetDirectoryName(atlasPath) ?? "", Path.GetFileNameWithoutExtension(atlasPath) + ".tiles.json");
+            File.WriteAllText(path, layout.ToString(Formatting.Indented));
+            if (path.StartsWith(Application.dataPath)) AssetDatabase.Refresh();
+            Debug.Log($"[LudoAIPlugin] Tileset layout saved to: {path}");
+        }
+        catch (Exception e)
+        {
+            Debug.LogError($"[LudoAIPlugin] Failed to save the tileset layout: {e.Message}");
+            EditorUtility.DisplayDialog("Save Error", $"The atlas was saved, but its tile layout could not be: {e.Message}", "OK");
+        }
+    }
     private void DrawGenerateImageUI()
     {
         GUILayout.Label("Generate Sprite", EditorStyles.boldLabel);
@@ -3675,7 +4438,7 @@ public class LudoAIPlugin : EditorWindow
                 }
 
                 // Known once the preview has loaded; an image at the cap or above cannot be upscaled.
-                bool tooLarge = Mathf.Max(image.Width, image.Height) >= UpscaleMaxSide;
+                bool tooLarge = !CanUpscale(image.Width, image.Height);
                 GUI.enabled = !tooLarge;
                 if (GUILayout.Button(tooLarge ? "Too large to upscale" : "Upscale", GUILayout.Height(25)))
                 {
@@ -3793,6 +4556,11 @@ public class LudoAIPlugin : EditorWindow
         {
             GUILayout.Label("Off packs the sheet as ordinary art, for when a detected pixel grid is wrong for your sprite (a smooth sprite coming back as coarse blocks). Ignis Pixel always uses its grid.", EditorStyles.helpBox);
         }
+        int snapIndex = Array.IndexOf(snapColorsOptions, spritesheetSnapColors);
+        if (snapIndex < 0) snapIndex = 0;
+        snapIndex = EditorGUILayout.Popup("Snap Colors (pixel art):", snapIndex, snapColorsLabels);
+        spritesheetSnapColors = snapColorsOptions[snapIndex];
+        GUILayout.Label("Pixel-art sheets only: " + snapColorsHints[snapIndex], EditorStyles.miniLabel);
 
         GUILayout.Space(5);
 
@@ -3963,6 +4731,8 @@ public class LudoAIPlugin : EditorWindow
             currentAudioTab = AudioTabState.Speech;
         if (GUILayout.Toggle(currentAudioTab == AudioTabState.SpeechPreset, "Speech (Preset)", EditorStyles.toolbarButton))
             currentAudioTab = AudioTabState.SpeechPreset;
+        if (GUILayout.Toggle(currentAudioTab == AudioTabState.FromSample, "From a Sample", EditorStyles.toolbarButton))
+            currentAudioTab = AudioTabState.FromSample;
         GUILayout.EndHorizontal();
 
         GUILayout.Space(10);
@@ -3984,6 +4754,9 @@ public class LudoAIPlugin : EditorWindow
             case AudioTabState.SpeechPreset:
                 DrawSpeechPresetUI();
                 break;
+            case AudioTabState.FromSample:
+                DrawFromSampleUI();
+                break;
         }
     }
 
@@ -3998,7 +4771,10 @@ public class LudoAIPlugin : EditorWindow
         GUILayout.Space(10);
 
         GUILayout.Label($"Duration (seconds, 0 = auto): {soundEffectDuration:F1}");
-        soundEffectDuration = EditorGUILayout.Slider(soundEffectDuration, 0f, 10f);
+        soundEffectDuration = EditorGUILayout.Slider(soundEffectDuration, 0f, SoundEffectMaxSeconds);
+        GUILayout.Label(soundEffectDuration > 0f
+            ? $"0.2 credits per second generated, at least 1 credit: up to {FormatCredits(AudioCredits(soundEffectDuration * SoundEffectCreditsPerSecond, 1f))}."
+            : "0.2 credits per second generated, at least 1 credit. Auto is billed on the length it makes.", EditorStyles.miniLabel);
 
         GUILayout.Space(10);
 
@@ -4030,6 +4806,10 @@ public class LudoAIPlugin : EditorWindow
             {
                 SaveGeneratedAudioToFile(currentSoundEffect, "SoundEffect");
             }
+            if (GUILayout.Button("Use as Sample (Remix, Extend, Same Style)", GUILayout.Height(24)))
+            {
+                UseAsSample(currentSoundEffect.Url);
+            }
             GUILayout.EndVertical();
         }
     }
@@ -4046,6 +4826,17 @@ public class LudoAIPlugin : EditorWindow
 
         GUILayout.Label("Lyrics (optional):");
         musicLyrics = EditorGUILayout.TextArea(musicLyrics, GUILayout.Height(80));
+
+        GUILayout.Space(10);
+
+        int[] musicDurations = MusicDurationOptions();
+        int musicDurationIndex = Array.IndexOf(musicDurations, musicDuration);
+        if (musicDurationIndex < 0) musicDurationIndex = 0;
+        musicDurationIndex = EditorGUILayout.Popup("Duration:", musicDurationIndex, Array.ConvertAll(musicDurations, d => d == 0 ? "Auto" : (d % 60 == 0 ? $"{d / 60} min" : (d > 60 ? $"{d / 60} min {d % 60} s" : $"{d} s"))));
+        musicDuration = musicDurations[musicDurationIndex];
+        GUILayout.Label(musicDuration > 0
+            ? $"1 credit per minute generated, at least 1 credit: up to {FormatCredits(AudioCredits(musicDuration / 60f, 1f))}."
+            : "1 credit per minute generated, at least 1 credit. Auto is billed on the length it makes.", EditorStyles.miniLabel);
 
         GUILayout.Space(10);
 
@@ -4076,6 +4867,10 @@ public class LudoAIPlugin : EditorWindow
             if (GUILayout.Button("Save Music", GUILayout.Height(30)))
             {
                 SaveGeneratedAudioToFile(currentMusic, "Music");
+            }
+            if (GUILayout.Button("Use as Sample (Remix, Extend, Same Style)", GUILayout.Height(24)))
+            {
+                UseAsSample(currentMusic.Url);
             }
             GUILayout.EndVertical();
         }
@@ -4153,16 +4948,20 @@ public class LudoAIPlugin : EditorWindow
             {
                 SaveGeneratedAudioToFile(currentVoice, "Voice");
             }
+            if (GUILayout.Button("Use as Sample (Remix, Extend, Same Style)", GUILayout.Height(24)))
+            {
+                UseAsSample(currentVoice.Url, true);
+            }
             GUILayout.EndVertical();
         }
     }
 
     private void DrawSpeechUI()
     {
-        GUILayout.Label("Generate Speech with Voice Cloning (2 credits)", EditorStyles.boldLabel);
+        GUILayout.Label("Generate Speech with Voice Cloning", EditorStyles.boldLabel);
         GUILayout.Space(5);
 
-        GUILayout.Label($"Text to Speak (max {SpeechTextMax} chars): {speechText.Length}/{SpeechTextMax}");
+        GUILayout.Label($"Text to Speak (max {SpeechTextMax} chars): {speechText.Length}/{SpeechTextMax} · {SpeechCreditsLabel(speechText, SpeechCloneCreditsPer1000Chars)}");
         speechText = EditorGUILayout.TextArea(speechText, GUILayout.Height(80));
         if (speechText.Length > SpeechTextMax)
         {
@@ -4171,7 +4970,14 @@ public class LudoAIPlugin : EditorWindow
 
         GUILayout.Space(10);
 
+        GUILayout.BeginHorizontal();
         GUILayout.Label("Voice Sample (URL or base64):");
+        if (GUILayout.Button("Select from Project", GUILayout.Width(150)))
+        {
+            string loaded = PickAudioFileAsDataUri("Select Voice Sample");
+            if (!string.IsNullOrEmpty(loaded)) speechSample = loaded;
+        }
+        GUILayout.EndHorizontal();
         speechSample = EditorGUILayout.TextField(speechSample);
 
         GUILayout.Space(10);
@@ -4205,16 +5011,20 @@ public class LudoAIPlugin : EditorWindow
             {
                 SaveGeneratedAudioToFile(currentSpeech, "Speech");
             }
+            if (GUILayout.Button("Use as Sample (Remix, Extend, Same Style)", GUILayout.Height(24)))
+            {
+                UseAsSample(currentSpeech.Url, true);
+            }
             GUILayout.EndVertical();
         }
     }
 
     private void DrawSpeechPresetUI()
     {
-        GUILayout.Label("Generate Speech with Preset Voice (1 credit)", EditorStyles.boldLabel);
+        GUILayout.Label("Generate Speech with Preset Voice", EditorStyles.boldLabel);
         GUILayout.Space(5);
 
-        GUILayout.Label($"Text to Speak (max {SpeechTextMax} chars): {speechPresetText.Length}/{SpeechTextMax}");
+        GUILayout.Label($"Text to Speak (max {SpeechTextMax} chars): {speechPresetText.Length}/{SpeechTextMax} · {SpeechCreditsLabel(speechPresetText, SpeechPresetCreditsPer1000Chars)}");
         speechPresetText = EditorGUILayout.TextArea(speechPresetText, GUILayout.Height(80));
         if (speechPresetText.Length > SpeechTextMax)
         {
@@ -4273,10 +5083,225 @@ public class LudoAIPlugin : EditorWindow
             {
                 SaveGeneratedAudioToFile(currentSpeechPreset, "SpeechPreset");
             }
+            if (GUILayout.Button("Use as Sample (Remix, Extend, Same Style)", GUILayout.Height(24)))
+            {
+                UseAsSample(currentSpeechPreset.Url, true);
+            }
             GUILayout.EndVertical();
         }
     }
 
+    // ============================
+    // ====== AUDIO HELPERS =======
+    // ============================
+
+    // A generation's price: rounded to 0.1 credits, at least its minimum.
+    private static float AudioCredits(float raw, float min)
+    {
+        return Mathf.Max(min, (float)(Math.Floor(raw * 10.0 + 0.5) / 10.0));
+    }
+
+    private static string FormatCredits(float credits)
+    {
+        string n = credits.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+        return credits == 1f ? $"{n} credit" : $"{n} credits";
+    }
+
+    private static string SpeechCreditsLabel(string text, float per1000)
+    {
+        string rate = $"{per1000.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)} credits per 1,000 characters";
+        if (string.IsNullOrEmpty(text)) return rate + $", at least {FormatCredits(SpeechMinCredits)}";
+        return $"{FormatCredits(AudioCredits(text.Length * per1000 / 1000f, SpeechMinCredits))} ({rate})";
+    }
+
+    private static int[] MusicDurationOptions()
+    {
+        var options = new int[MusicMaxSeconds / 10 + 1];
+        for (int i = 0; i < options.Length; i++) options[i] = i * 10;
+        return options;
+    }
+
+    // A voice can only be the sample of Same Style (a song sung in that voice).
+    private void UseAsSample(string url, bool isVoice = false)
+    {
+        sampleInput = url ?? "";
+        sampleType = isVoice ? "speech" : "auto"; // a Ludo URL also sends its own type and lyrics
+        if (isVoice) sampleMode = "same_style";
+        currentTab = TabState.Audio;
+        currentAudioTab = AudioTabState.FromSample;
+        statusMessage = "Audio loaded as the sample: pick Remix, Extend or Same Style.";
+    }
+
+    // An audio file from disk as a data URI (the API takes data:audio/...;base64, up to 15MB).
+    private string PickAudioFileAsDataUri(string title)
+    {
+        string path = EditorUtility.OpenFilePanel(title, "Assets", "mp3,wav,ogg,m4a,flac");
+        if (string.IsNullOrEmpty(path)) return null;
+        try
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            if (bytes.Length > MaxUploadBytes)
+            {
+                statusMessage = "This audio file is larger than 15MB, the most the API takes.";
+                EditorUtility.DisplayDialog("Error", statusMessage, "OK");
+                return null;
+            }
+            string ext = Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+            string mime = ext == "mp3" ? "mpeg" : ext == "m4a" ? "mp4" : ext;
+            statusMessage = $"Audio loaded from project ({Path.GetFileName(path)})";
+            return $"data:audio/{mime};base64,{Convert.ToBase64String(bytes)}";
+        }
+        catch (Exception e)
+        {
+            statusMessage = $"Error loading audio: {e.Message}";
+            EditorUtility.DisplayDialog("Error", $"Failed to load audio: {e.Message}", "OK");
+            return null;
+        }
+    }
+
+    private void DrawFromSampleUI()
+    {
+        GUILayout.Label("Audio from a Sample", EditorStyles.boldLabel);
+        GUILayout.Space(5);
+
+        int modeIndex = Array.IndexOf(sampleModeOptions, sampleMode);
+        if (modeIndex < 0) modeIndex = 0;
+        modeIndex = EditorGUILayout.Popup("Mode:", modeIndex, sampleModeLabels);
+        sampleMode = sampleModeOptions[modeIndex];
+        GUILayout.Label(sampleModeHints[modeIndex], EditorStyles.helpBox);
+
+        GUILayout.Space(5);
+
+        GUILayout.BeginHorizontal();
+        GUILayout.Label("Sample (URL or base64):");
+        if (GUILayout.Button("Select from Project", GUILayout.Width(150)))
+        {
+            string loaded = PickAudioFileAsDataUri("Select Audio Sample");
+            if (!string.IsNullOrEmpty(loaded)) sampleInput = loaded;
+        }
+        GUILayout.EndHorizontal();
+        sampleInput = EditorGUILayout.TextField(sampleInput);
+        GUILayout.Label("Audio you made on Ludo in the last 30 days (\"Use as Sample\" on a result) brings its type and lyrics along. 15MB at most.", EditorStyles.miniLabel);
+
+        // A voice can only be the sample of Same Style.
+        bool voiceAllowed = sampleMode == "same_style";
+        if (!voiceAllowed && sampleType == "speech") sampleType = "auto";
+        string[] typeOptions = voiceAllowed ? sampleTypeOptions : Array.FindAll(sampleTypeOptions, t => t != "speech");
+        string[] typeLabels = voiceAllowed ? sampleTypeLabels : Array.FindAll(sampleTypeLabels, l => l != "Voice / Speech");
+        int typeIndex = Array.IndexOf(typeOptions, sampleType);
+        if (typeIndex < 0) typeIndex = 0;
+        typeIndex = EditorGUILayout.Popup("The Sample Is:", typeIndex, typeLabels);
+        sampleType = typeOptions[typeIndex];
+
+        GUILayout.Space(5);
+
+        bool promptRequired = sampleMode == "same_style" || (sampleMode == "remix" && (sampleType == "sfx" || sampleType == "ambiance"));
+        string promptLabel;
+        if (sampleMode == "remix") promptLabel = promptRequired ? "Remix (e.g. \"make it metallic\"):" : "Remix (e.g. \"an 80s synthwave version\"; optional for music, required for a sound effect or ambiance):";
+        else if (sampleMode == "extend") promptLabel = "How it continues (optional, e.g. \"builds up to a big finale\"):";
+        else promptLabel = "The new piece (e.g. \"calm village theme\", \"tense boss fight\"):";
+        GUILayout.Label(promptLabel);
+        samplePrompt = EditorGUILayout.TextArea(samplePrompt, GUILayout.Height(40));
+
+        GUILayout.Label(sampleMode == "remix" ? "New lyrics (optional; left out, the song keeps its own; \"instrumental\" removes the vocals):"
+            : sampleMode == "extend" ? "Lyrics of the new part (optional, for a song):"
+            : "Lyrics (optional; \"instrumental\" for no vocals):");
+        sampleLyrics = EditorGUILayout.TextArea(sampleLyrics, GUILayout.Height(40));
+
+        if (sampleMode == "extend")
+        {
+            sampleDuration = EditorGUILayout.IntSlider("Total Length (s, 0 = +30 s):", sampleDuration, 0, MusicMaxSeconds);
+            GUILayout.Label("The length of the result, the sample included: it must be longer than the sample. Only the part added is charged.", EditorStyles.miniLabel);
+        }
+        else if (sampleMode == "same_style")
+        {
+            sampleDuration = EditorGUILayout.IntSlider("Length (s, 0 = auto):", sampleDuration, 0, MusicMaxSeconds);
+            GUILayout.Label("Music and voices take at least 10 s (auto gives 30 s); for a sound effect or ambiance, auto gives the sample's length.", EditorStyles.miniLabel);
+        }
+        else
+        {
+            GUILayout.Label("A remix is as long as its sample. Use Extend to make it longer.", EditorStyles.miniLabel);
+        }
+
+        if (sampleMode != "extend")
+        {
+            sampleStrength = EditorGUILayout.Slider(sampleMode == "remix" ? "Change Strength:" : "Departure from the Style:", sampleStrength, 0f, 1f);
+            sampleLoop = EditorGUILayout.Toggle("Loop", sampleLoop);
+        }
+        sampleAugment = EditorGUILayout.Toggle("Augment Prompt", sampleAugment);
+
+        GUILayout.Label("1 credit per minute generated, at least 1 credit, up to 5 credits.", EditorStyles.miniLabel);
+
+        GUILayout.Space(10);
+
+        string button = sampleMode == "remix" ? "Remix Audio" : sampleMode == "extend" ? "Extend Audio" : "Generate in Same Style";
+        GUI.enabled = !isProcessing && !string.IsNullOrEmpty(sampleInput) && (!promptRequired || !string.IsNullOrWhiteSpace(samplePrompt));
+        if (GUILayout.Button(button, GUILayout.Height(30)))
+        {
+            isProcessing = true;
+            statusMessage = "Generating audio from the sample...";
+            EditorCoroutineUtility.StartCoroutineOwnerless(CreateFromSample());
+        }
+        GUI.enabled = true;
+
+        GUILayout.Space(10);
+        GUILayout.Label($"Status: {statusMessage}");
+        GUILayout.Space(10);
+
+        if (currentSampleAudio != null)
+        {
+            GUILayout.Label("Generated Audio:", EditorStyles.boldLabel);
+            GUILayout.BeginVertical("box");
+            GUILayout.Label($"URL: {currentSampleAudio.Url}");
+            if (GUILayout.Button("Save Audio", GUILayout.Height(30)))
+            {
+                SaveGeneratedAudioToFile(currentSampleAudio, sampleMode == "remix" ? "Remix" : sampleMode == "extend" ? "Extended" : "SameStyle");
+            }
+            if (GUILayout.Button("Use as Sample", GUILayout.Height(24)))
+            {
+                UseAsSample(currentSampleAudio.Url);
+            }
+            GUILayout.EndVertical();
+        }
+    }
+
+    private IEnumerator CreateFromSample()
+    {
+        var requestData = new Dictionary<string, object>
+        {
+            ["sample"] = sampleInput.Trim(),
+            ["augment_prompt"] = sampleAugment
+        };
+        if (sampleType != "auto") requestData["sample_type"] = sampleType;
+        if (!string.IsNullOrWhiteSpace(samplePrompt)) requestData["prompt"] = samplePrompt.Trim();
+        if (!string.IsNullOrWhiteSpace(sampleLyrics)) requestData["lyrics"] = sampleLyrics.Trim();
+
+        string endpoint, what;
+        if (sampleMode == "extend")
+        {
+            endpoint = "/audio/extend";
+            what = "extended audio";
+            requestData["duration"] = sampleDuration;
+        }
+        else if (sampleMode == "same_style")
+        {
+            endpoint = "/audio/same-style";
+            what = "audio in the same style";
+            requestData["duration"] = sampleDuration;
+            requestData["modification_strength"] = sampleStrength;
+            requestData["loop"] = sampleLoop;
+        }
+        else
+        {
+            // A remix is always as long as its sample: no duration (deprecated and ignored).
+            endpoint = "/audio/transform";
+            what = "remix";
+            requestData["modification_strength"] = sampleStrength;
+            requestData["loop"] = sampleLoop;
+        }
+
+        yield return GenerateAudio(endpoint, requestData, what, "Audio from a Sample", audio => currentSampleAudio = audio);
+    }
     // ============================
     // ===== SPRITE API CALLS =====
     // ============================
@@ -4355,6 +5380,7 @@ public class LudoAIPlugin : EditorWindow
             requestData["gif"] = true;
         }
         requestData["use_pixel_grid"] = spritesheetUsePixelGrid;
+        requestData["snap_colors"] = spritesheetSnapColors;
         if (spritesheetSaveNormals)
         {
             requestData["save_normals"] = true;
@@ -4638,7 +5664,7 @@ public class LudoAIPlugin : EditorWindow
         var requestData = new Dictionary<string, object>
         {
             ["image"] = normalizedImage,
-            ["target_num_faces"] = model3DTargetFaces,
+            ["target_num_faces"] = model3DModel == "low-poly" ? Math.Min(model3DTargetFaces, LowPolyMaxFaces) : model3DTargetFaces,
             ["texture_size"] = model3DTextureSize,
             ["texture_type"] = model3DTextureType,
             ["model"] = model3DModel
@@ -4650,8 +5676,8 @@ public class LudoAIPlugin : EditorWindow
             requestData["joint_naming"] = model3DCreateJointNaming;
         }
 
-        // Hero takes the front image only (the API answers a back_image with a 400).
-        if (model3DModel != "hero" && !string.IsNullOrEmpty(model3DBackImageUrl))
+        // Every model takes the optional back view.
+        if (!string.IsNullOrEmpty(model3DBackImageUrl))
         {
             string normalizedBack = NormalizeImageInputForApi(model3DBackImageUrl);
             if (string.IsNullOrEmpty(normalizedBack))
@@ -4688,8 +5714,10 @@ public class LudoAIPlugin : EditorWindow
                 if (current3DModel.Rigged)
                 {
                     // Rigged in the same call: the Rig step's result, so its hand-offs work too.
-                    currentRigged3DModel = new Rigged3DModelResult { ModelUrl = current3DModel.ModelUrl, Rigged = true };
-                    statusMessage = "3D Model created and rigged! Use it for animation or Directional Sprites, or download it.";
+                    currentRigged3DModel = new Rigged3DModelResult { ModelUrl = current3DModel.ModelUrl, Rigged = true, Animatable = current3DModel.Animatable };
+                    statusMessage = current3DModel.Animatable == false
+                        ? "3D Model created and rigged, but it did not pass the humanoid check: Animation Clips and Directional Sprites refuse it."
+                        : "3D Model created and rigged! Use it for animation or Directional Sprites, or download it.";
                 }
                 else
                 {
@@ -5078,7 +6106,9 @@ public class LudoAIPlugin : EditorWindow
 
             if (currentRigged3DModel != null && !string.IsNullOrEmpty(currentRigged3DModel.ModelUrl))
             {
-                statusMessage = "3D Model rigged successfully! Download it or click 'Use for Animation'.";
+                statusMessage = currentRigged3DModel.Animatable == false
+                    ? "3D Model rigged, but it did not pass the humanoid check: Animation Clips, My Animations and Directional Sprites refuse it."
+                    : "3D Model rigged successfully! Download it or click 'Use for Animation'.";
                 Debug.Log($"[LudoAIPlugin] {statusMessage} URL: {currentRigged3DModel.ModelUrl}");
             }
             else
@@ -5107,6 +6137,8 @@ public class LudoAIPlugin : EditorWindow
             yield break;
         }
 
+        // The clips are made for this model, whatever the field holds when the job ends.
+        string animatedModel = model3DAnimateModelInput;
         Dictionary<string, object> requestData;
         string endpoint;
         if (model3DAnimateSource == "prompt")
@@ -5165,6 +6197,7 @@ public class LudoAIPlugin : EditorWindow
             if (response != null && response.Animations != null && response.Animations.Count > 0)
             {
                 current3DAnimations = response.Animations;
+                current3DAnimationsModel = animatedModel;
                 statusMessage = $"Generated {current3DAnimations.Count} animation candidate(s). Open MP4 previews and download the GLB clips you want.";
                 Debug.Log($"[LudoAIPlugin] {statusMessage}");
             }
@@ -5265,7 +6298,7 @@ public class LudoAIPlugin : EditorWindow
             yield break;
         }
 
-        if (!ValidateRange(soundEffectDuration, 0, 10, "Sound effect duration"))
+        if (!ValidateRange(soundEffectDuration, 0, SoundEffectMaxSeconds, "Sound effect duration"))
         {
             isProcessing = false;
             yield break;
@@ -5294,6 +6327,7 @@ public class LudoAIPlugin : EditorWindow
         var requestData = new Dictionary<string, object>
         {
             ["description"] = musicDescription,
+            ["duration"] = musicDuration,
             ["augment_prompt"] = musicAugment,
             ["loop"] = musicLoop
         };
@@ -6245,6 +7279,10 @@ public class LudoAIPlugin : EditorWindow
 
         [JsonProperty("rigged")]
         public bool Rigged { get; set; }
+
+        // Whether the rig passed the humanoid check; null when not reported.
+        [JsonProperty("animatable")]
+        public bool? Animatable { get; set; }
     }
 
     [Serializable]
@@ -6255,6 +7293,9 @@ public class LudoAIPlugin : EditorWindow
 
         [JsonProperty("rigged")]
         public bool Rigged { get; set; }
+
+        [JsonProperty("animatable")]
+        public bool? Animatable { get; set; }
     }
 
     [Serializable]
@@ -6308,6 +7349,79 @@ public class LudoAIPlugin : EditorWindow
         public string Url { get; set; }
     }
 
+    // One clip of an Export 3D request (animation_url + its name in the file).
+    public class ExportAnimation
+    {
+        public string Url { get; set; }
+        public string Name { get; set; }
+    }
+
+    [Serializable]
+    public class Export3DResult
+    {
+        [JsonProperty("file_url")]
+        public string FileUrl { get; set; }
+
+        [JsonProperty("format")]
+        public string Format { get; set; }
+
+        // zip for fbx and obj, else the format itself
+        [JsonProperty("file_type")]
+        public string FileType { get; set; }
+
+        [JsonProperty("animations")]
+        public int Animations { get; set; }
+    }
+
+    [Serializable]
+    public class TileResult
+    {
+        [JsonProperty("url")]
+        public string Url { get; set; }
+
+        [JsonProperty("image_type")]
+        public string ImageType { get; set; }
+
+        [JsonProperty("grid")]
+        public string Grid { get; set; }
+
+        [JsonProperty("width")]
+        public int Width { get; set; }
+
+        [JsonProperty("height")]
+        public int Height { get; set; }
+    }
+
+    [Serializable]
+    public class TilesetResult
+    {
+        [JsonProperty("atlas_url")]
+        public string AtlasUrl { get; set; }
+
+        [JsonProperty("normal_map_url")]
+        public string NormalMapUrl { get; set; }
+
+        [JsonProperty("preview_url")]
+        public string PreviewUrl { get; set; }
+
+        [JsonProperty("grid")]
+        public string Grid { get; set; }
+
+        [JsonProperty("kind")]
+        public string Kind { get; set; }
+
+        [JsonProperty("tile_width")]
+        public int TileWidth { get; set; }
+
+        [JsonProperty("tile_height")]
+        public int TileHeight { get; set; }
+
+        [JsonProperty("transparent")]
+        public bool Transparent { get; set; }
+
+        [JsonProperty("tiles")]
+        public JArray Tiles { get; set; }
+    }
     [Serializable]
     public class AnimatedSpriteResponse
     {

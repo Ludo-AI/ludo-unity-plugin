@@ -106,8 +106,9 @@ public class Contract
         return f;
     }
 
-    static void CheckValue(string name, JsonObject prop, JsonNode value, List<string> errors)
+    void CheckValue(string name, JsonObject prop, JsonNode value, List<string> errors)
     {
+        prop = Resolve(prop);
         var type = (string)prop["type"];
         var kind = value?.GetValueKind();
         bool isNumber = kind == System.Text.Json.JsonValueKind.Number;
@@ -127,7 +128,20 @@ public class Contract
                 if ((string)prop["format"] == "integer" && value!.GetValue<double>() % 1 != 0) { errors.Add($"'{name}' must be a whole number, got {value.ToJsonString()}"); return; }
                 break;
             case "object":
-                if (kind != System.Text.Json.JsonValueKind.Object) errors.Add($"'{name}' must be an object, got {kind}");
+                if (kind != System.Text.Json.JsonValueKind.Object) { errors.Add($"'{name}' must be an object, got {kind}"); return; }
+                // An object with declared properties (array items such as export animations):
+                // its required fields, and no field it does not declare.
+                if (prop["properties"] is JsonObject inner)
+                {
+                    var obj = value!.AsObject();
+                    foreach (var req in prop["required"]?.AsArray() ?? new JsonArray())
+                        if (!obj.ContainsKey((string)req!) || obj[(string)req] == null) errors.Add($"'{name}' is missing required field '{req}'");
+                    foreach (var (k, v) in obj)
+                    {
+                        if (inner[k] is not JsonObject p) { errors.Add($"'{name}.{k}' is not a field of it"); continue; }
+                        CheckValue($"{name}.{k}", p, v, errors);
+                    }
+                }
                 return;
             case "array":
                 if (kind != System.Text.Json.JsonValueKind.Array) { errors.Add($"'{name}' must be an array, got {kind}"); return; }

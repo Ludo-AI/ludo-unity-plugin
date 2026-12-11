@@ -7,6 +7,19 @@
 
 ---
 
+## What's New in 1.0.9
+
+- **Tileset** (a new **Sprites & Images** subtab): a 16-tile set for a 2D map, every arrangement the map needs so edges and corners fall into place, on a square, 2:1 isometric or true isometric grid. Make a seamless base tile for each terrain, or for a line such as a road or fence (0.5 credits each), build a **Terrain** set (A blending into B) or a **Lines** set (a line over a ground) from them (1 credit), and change the whole set with one sentence ("cover the ground in snow", 1 credit). **Save Tileset** writes the atlas as PNG, its optional normal map, and `<name>.tiles.json`: each tile's row and column with its corner terrains or line sides, for your autotile or Rule Tile setup.
+- **Export 3D** (a new **3D Models** subtab, free): turn a GLB into an **FBX** (a zip with the FBX and its textures; a rigged model keeps its skeleton, and its animation clips go into the same file, so Unity imports them as clips of one model), **OBJ**, **STL**, **PLY** or **OFF**, or bundle the clips into one **GLB**. **Export Model with These Animations (FBX)** on Animate 3D's candidates does it in one click; **Export** buttons on Create and Rig hand the model over.
+- **Create 3D: Low Poly** (10 credits): clean, game-ready quad meshes with artist-style topology, up to 10,000 faces. A GLB stores triangles, so export it as FBX or OBJ to get the quads.
+- **Create 3D: the back view works with every model**, Hero included.
+- **Rigging says when a model is not animatable**: a rig that fails Ludo's humanoid check still works, but Animation Clips, My Animations and Directional Sprites refuse it; the plugin now says so under the model.
+- **Animate 3D from a text description is marked experimental**: it only does idle motions (breathing, swaying, bobbing) on models that are not humanoids. For a humanoid character use an Animation Clip or My Animation.
+- **Audio: From a Sample** (a new **Audio** subtab): **Remix** a sound effect, ambiance or track into a variation of the same length, **Extend** it to a longer total length (only the added part is charged), or make a new piece in its **Same Style** (a voice as the sample gives a song sung in that voice). **Use as Sample** on any generated audio hands it over with its type and lyrics, or pick an audio file from the project.
+- **Audio is priced by what it makes**, with longer limits: sound effects 0.2 credits per second, up to 20 s (was 10); music 1 credit per minute, up to 5 minutes, with a new **Duration** choice; speech 10 (clone) or 5 (preset) credits per 1,000 characters, up to 1,000 characters (was 250). Each at least 1 credit (speech 0.5); the price is shown next to the setting. The first-name preset voices (Rachel, Aria, ...) come first, Rachel by default.
+- **Animate Sprite: Snap Colors** for pixel-art sheets: **Adaptive** (default: the input frames' colours plus the few an effect needs), **Strict** (only the input frames' colours) or **Off**.
+- **Upscale Image** follows Ludo's limit: the source must be at most 3 megapixels (e.g. 1700x1700 or 2000x1500) as well as under 2048px on its longest side; the result can be up to about 3.1 megapixels.
+
 ## What's New in 1.0.8
 
 - **Ignis and Ignis Pixel replace Forge and Forge Pixel** in **Animate Sprite**: Ludo's new lowest-cost animation models, 1.5 credits per second from 1 to 5 seconds, whether you animate from a text description, an Animation Clip or one of My Animations (Forge cost 2 credits per second on the last two). Ignis is for simple body shapes and simple actions, Ignis Pixel for low-res pixel art. Forge and Forge Pixel are legacy on Ludo since 16 November 2026 and are no longer offered by the plugin.
@@ -103,6 +116,7 @@ The **Ludo AI Plugin** is a Unity Editor extension that integrates AI-powered as
 - Multiple aspect ratios (1:1, 16:9, 9:16, etc.)
 - Batch generation (1-8 images at once)
 - Edit an image with a description, or only a masked area (Edit with Mask, Erase with Mask); Convert to Pixel Art (free); Generate Normal Map for an existing image (free)
+- Tilesets for 2D maps: seamless base tiles, 16-tile terrain or lines sets (square, 2:1 isometric, true isometric), whole-set edits, saved with their tile layout
 
 ### Sprite Animation
 - Convert static sprites to animated spritesheets
@@ -112,20 +126,21 @@ The **Ludo AI Plugin** is a Unity Editor extension that integrates AI-powered as
 - Export as spritesheet (PNG), GIF, and the sound effect (Hydra)
 
 ### 3D Model Generation
-- Convert 2D images to 3D models, optionally with a back view of the subject
+- Convert 2D images to 3D models (Prop, Hero or Low Poly), optionally with a back view of the subject
 - Rig models with Mixamo-friendly joint naming for Unity (BETA)
-- Animate rigged models from text prompts — multi-variant clips + MP4 previews (BETA)
-- Adjustable face count (1,000-200,000)
+- Animate rigged models with Animation Clips, My Animations, or idle motions from a text description (BETA)
+- Adjustable face count (1,000-200,000; Low Poly up to 10,000)
 - Texture sizes 1024x1024 or 2048x2048 (API-supported)
 - PBR or simple textures
-- Export as GLB format
+- GLB, or Export 3D to FBX (with rig and animations), OBJ, STL, PLY or OFF
 
 ### Audio Generation
-- **Sound Effects**: 0-10 second effects
-- **Music**: Background music with optional lyrics
+- **Sound Effects**: up to 20 seconds
+- **Music**: up to 5 minutes, with optional lyrics
+- **From a Sample**: remix, extend, or make a new piece in the style of audio you have
 - **Voice**: AI-generated voices (human/non-human)
 - **Speech (Clone)**: Clone voices from samples
-- **Speech (Preset)**: 35 preset voices (14 descriptive with 8 emotions, 21 first-name voices with a delivery note), 80+ languages
+- **Speech (Preset)**: 35 preset voices (21 first-name voices with a delivery note, 14 descriptive with 8 emotions), 80+ languages
 
 ---
 
@@ -133,7 +148,7 @@ The **Ludo AI Plugin** is a Unity Editor extension that integrates AI-powered as
 
 ### Step 1: Install the Plugin
 
-1. Download **`LudoAI_Plugin_1.0.8.unitypackage`** from the [latest release](https://github.com/Ludo-AI/ludo-unity-plugin/releases/latest)
+1. Download **`LudoAI_Plugin_1.0.9.unitypackage`** from the [latest release](https://github.com/Ludo-AI/ludo-unity-plugin/releases/latest)
 2. In Unity: **Assets** → **Import Package** → **Custom Package...**, pick the file, and click **Import** (or double-click the file with your project open)
 3. Everything lands in `Assets/LudoAIPlugin/`, dependencies included (Editor Coroutines, Newtonsoft.Json, WebP decoder)
 
@@ -249,6 +264,7 @@ Turn static sprites into animated spritesheets.
 4. **Crop & Margins**:
    - **Crop to Content**: Remove empty space
    - **Use Pixel Grid** (on by default): packs the sheet on a detected pixel grid. Turn it off when the detected grid is wrong for your sprite (a smooth sprite coming back as coarse blocks). Ignis Pixel always uses its grid
+   - **Snap Colors** (pixel-art sheets only): **Adaptive** (default) keeps the input frames' colours plus the few new ones an effect needs; **Strict** keeps only the input frames' colours, so fire or a glow takes the nearest of them; **Off** keeps the colours as the video model drew them
    - **Margin Mode**: Auto, Manual, or None. In Manual, set the horizontal and vertical margins separately (e.g. more horizontal room for a sword slash, more vertical room for a jump)
 
 5. **Animation Model**:
@@ -279,10 +295,10 @@ After saving:
 
 ### Upscale Image
 
-The same picture at a higher resolution: up to 4x, capped at 2048px on the longest side (0.5 credits).
+The same picture at a higher resolution: up to 4x, to at most about 3.1 megapixels (0.5 credits).
 
 1. Click **Upscale** on a generated image, or open the **Upscale Image** subtab and paste a URL or **Select from Project** (the file is sent as it is, not resized)
-2. The source must be under 2048px on its longest side; larger images can't be upscaled
+2. The source must be at most 3 megapixels (e.g. 1700x1700 or 2000x1500) and under 2048px on its longest side; larger images can't be upscaled
 3. Click **Upscale Image**, then **Save Upscaled Image** (PNG). The upscaled image is a new image; the original is kept
 
 ### Edit Image
@@ -299,13 +315,26 @@ A **mask** is a black-and-white image exactly the same size as the image: white 
 
 Options: an optional **Reference Image** (not with Erase), **Image Type** (a Ludo image keeps its own; set one for an image from elsewhere so a sprite is edited as a sprite), 1 to 4 **Variations** and a free **Normal Map**. Describe only the change, and never ask for a transparent background: a sprite keeps its transparency on its own. **Save Edited Image** saves a PNG; **Edit This Result** edits it again. The original is kept.
 
+### Tileset
+
+A 16-tile set for a 2D map: every arrangement a map needs, so edges and corners fall into place when you paint with it.
+
+1. Pick the **Map Grid**: **Square** (top-down, 1024x1024 tiles), **Diamond (2:1 isometric)** (1472x736) or **Diamond (true isometric)** (1376x774). A diamond tile is transparent outside its shape, and every tile of a set must be made for its grid
+2. **Make a Base Tile** (0.5 credits each, 1 to 4 candidates): a **Ground** that repeats with no seams (grass, sand, water...), or for a line (road, river, fence, wall) a **Line strip** or **Scattered elements**. The look comes from the **Art Style**, or from a **Style Reference** image, which replaces it. A new tile fills an empty slot below; **Use as Terrain A / Ground**, **Use as Terrain B** or **Use as the Line** puts a candidate where you want it, and **Save Tile** keeps it
+3. **Build the Tileset** (1 credit):
+   - **Terrain**: terrain A blending into terrain B, matched by corners. Leave terrain B empty and the tiles are cut out there, transparent (floors over a void, islands). Describe the **Boundary** ("white sea foam", "a low stone curb")
+   - **Lines**: the line over the ground in every dead end, straight, turn, T and crossing, matched by sides. Without a ground the set is a transparent overlay
+   - Tiles can also be images of your own (**Select Tile A / B**, sent unchanged so they stay seamless; an image that does not repeat seamlessly is refused). **Outline** sets the boundary's shape (natural, smooth, jagged, rounded, sharp) and **Normal Map** adds a free normal map of the whole atlas
+4. **Save Tileset** writes the 4 x 4 atlas as PNG, its normal map as `<name>_normal.png`, and `<name>.tiles.json` with each tile's row and column and its corner terrains (terrain) or the sides its line leaves by (lines), which is what an autotile or Rule Tile setup is built from. In the Sprite Editor, slice the atlas with **Grid By Cell Count**, 4 x 4. Paint a map with one terrain's full tile first, then the other: a set has no tile for a terrain next to an empty cell
+5. **Edit Tileset** (1 credit) changes the whole set with one sentence ("cover the ground in snow", "replace the curb with a hedge"). The new set fits together the same way, so it drops into a map painted with the old one; save the old one first to keep it
+
 ---
 
 ## 3D Models
 
 Convert 2D concept art or sprites into 3D models, then rig and animate them for use in Unity.
 
-The **3D Models** tab has four subtabs: **Create 3D**, **Rig Model**, **Animate 3D** and **Directional Sprites**. Flow works best as Create → Rig → Animate → Directional Sprites (or Create with **Also Rig the Model**, skipping the Rig step).
+The **3D Models** tab has five subtabs: **Create 3D**, **Rig Model**, **Animate 3D**, **Directional Sprites** and **Export 3D**. Flow works best as Create → Rig → Animate → Directional Sprites or Export (or Create with **Also Rig the Model**, skipping the Rig step).
 
 ### Create 3D from Image
 
@@ -316,14 +345,14 @@ The **3D Models** tab has four subtabs: **Create 3D**, **Rig Model**, **Animate 
    - Click "Select from Project" to use existing image
    - Or paste base64 encoded image
 
-   **Model**: **Prop** (4 credits, default) is low-cost and suits everyday props and environment pieces; **Hero** (15 credits) is far more detailed and accurate, for close-up assets, but slower.
+   **Model**: **Prop** (4 credits, default) is low-cost and suits everyday props and environment pieces; **Hero** (15 credits) is far more detailed and accurate, for close-up assets, but slower; **Low Poly** (10 credits) makes clean, game-ready quad meshes with artist-style topology, up to 10,000 faces. A GLB stores triangles, so use **Export 3D** (FBX or OBJ) to get a Low Poly model's quads.
 
-   **Back View (optional, Prop only)**: an image of the *same* subject seen from behind (rotated 180°), at the same scale, pose and style. Paste a URL or click "Select Back View". The model's back then follows it instead of being invented from the front. Only a back view works - a side or three-quarter view distorts the model. No extra cost. Hero takes the front image only.
+   **Back View (optional, every model)**: an image of the *same* subject seen from behind (rotated 180°), at the same scale, pose and style. Paste a URL or click "Select Back View". The model's back then follows it instead of being invented from the front. Only a back view works - a side or three-quarter view distorts the model. No extra cost.
 
    **Also Rig the Model (optional)**: rigs it in the same call (+1 credit, charged only if it comes back rigged), with the general rig, which suits any shape, and the same **Joint Naming** as the Rig tab. There is no rig type to pick here: for another one, rig the model from the Rig tab.
 
-2. **Target Face Count**: 
-   - **1,000-10,000**: Low poly, mobile-friendly
+2. **Target Face Count** (a target, not a cap: the mesh can come out a few percent over):
+   - **1,000-10,000**: Low poly, mobile-friendly (Low Poly stops at 10,000)
    - **10,000-50,000**: Medium detail
    - **50,000-200,000**: High detail
 
@@ -343,9 +372,11 @@ The **3D Models** tab has four subtabs: **Create 3D**, **Rig Model**, **Animate 
 7. **Download** or continue:
    - Click **Download 3D Model** to save a GLB under `Assets/3DModels/`
    - Or click **Use for Rigging** to send the model into the Rig tab (**Use for Animation** when it was rigged on create)
-   - Or click **Use for Directional Sprites**
+   - Or click **Use for Directional Sprites**, or **Export (FBX, OBJ, ...)**
 
 **Note:** Texture size must be 1024 or 2048 — other values are rejected by the API.
+
+**Not animatable:** a rig can fail Ludo's humanoid check. The model still has a working rig, but Animation Clips, My Animations and Directional Sprites refuse it; the plugin says so under the model. Animate 3D from a text description can still give it idle motions.
 
 ### Rig Model (BETA)
 
@@ -367,7 +398,7 @@ Add a skeleton and skin weights so the mesh can be animated.
    Animation Clips retarget onto any rig type, though not onto every model.
 4. Choose **Joint Naming** (default **`mixamo`** — works well with Unity Humanoid auto-mapping)
 5. Click **Rig Model** (can take several minutes)
-6. **Download Rigged Model**, or click **Use for Animation** or **Use for Directional Sprites** to continue
+6. **Download Rigged Model**, or click **Use for Animation**, **Use for Directional Sprites** or **Export (FBX, OBJ, ...)** to continue
 
 ### My Animations
 
@@ -379,14 +410,14 @@ Your own animations, made from a short description and kept on your Ludo account
 
 ### Animate 3D (BETA)
 
-Generate text-driven skeletal animation candidates for a **rigged** GLB.
+Animate a **rigged** GLB: retarget an Animation Clip or one of My Animations onto it, or make idle motions from a text description.
 
 > **BETA:** 3D animation is an early preview. Motion quality can be hit-or-miss (multiple candidates are returned so you can pick the best).
 
 1. Open the **Animate 3D** subtab
 2. Provide a rigged GLB via **Use Rigged Model**, project select, or URL
 3. Pick the **Animation**: **Text Description**, an **Animation Clip** or **My Animation**
-   - **Text Description**: enter a **Motion Prompt** (e.g. `walking`, `swinging its axe`) and the options below
+   - **Text Description** (experimental, 0.5 credits): idle motions only (`breathing gently`, `swaying in the wind`) on a model that is not a humanoid: a creature, a prop, a plant. Walks, attacks and other actions do not come out right; for a humanoid character use an Animation Clip or My Animation. Check each candidate's preview before using it
    - **Animation Clip** or **My Animation**: retargets that animation onto the model, with **Mirror** to swap left and right. One animation GLB comes back (0.5 credits); one that loops is trimmed to its loop and plays on the spot
 4. Options (Text Description):
    - **Mode**: Rotation + Translation (default) or Rotation Only (retargeting)
@@ -397,9 +428,24 @@ Generate text-driven skeletal animation candidates for a **rigged** GLB.
    - **Open Preview** — opens the MP4 preview in your browser
    - **Download Animation GLB** — saves that clip
    - **Use for Directional Sprites** — renders the model with that clip as 2D spritesheets
-   - Or use **Download All Animation GLBs**
+   - Or use **Download All Animation GLBs**, or **Export Model with These Animations (FBX)**
 
-**Important:** Animation results are **animation-only GLBs** (skeleton + clip, no mesh). Download the rigged mesh and the clips you want, then use them together in Unity (your GLB importer will bring in animation clips).
+**Important:** Animation results are **animation-only GLBs** (skeleton + clip, no mesh). Download the rigged mesh and the clips you want and use them together, or let **Export 3D** write the model and its clips into one FBX, which Unity imports as one model with all its clips.
+
+### Export 3D
+
+Turn a GLB into another format, or write a rigged model's animation clips into one file. Free (limited to 20 exports per 5 minutes).
+
+1. Open the **Export 3D** subtab, or click **Export (FBX, OBJ, ...)** in Create or Rig, or **Export Model with These Animations (FBX)** in Animate 3D
+2. Provide the GLB (URL, base64, **Select from Project**, or **Use Created / Rigged Model**)
+3. Pick the **Format**:
+   - **FBX**: a zip with the FBX and its color, normal, roughness and metallic maps. A rigged model keeps its skeleton and skin, and the **Animations** listed are written into it
+   - **OBJ**: a zip with the static OBJ, its MTL and the maps
+   - **GLB**: the rigged model with the listed animations in it (needs at least one)
+   - **STL**, **PLY**, **OFF**: the geometry alone
+   FBX and OBJ keep the quads of a Low Poly model
+4. **Animations** (FBX and GLB, up to 30): clips made for this model by Animate 3D, each with its name in the file. **Add the Animate 3D Candidates** adds the ones made for this model; **Add Animation** takes a clip's GLB URL. A clip made for another model, or for this one before it was rigged again, is refused
+5. Click **Export 3D Model (free)**, then **Save Exported File**. Unzip an FBX or OBJ zip into your Assets folder and Unity imports it
 
 ### Directional Sprites (BETA)
 
@@ -448,7 +494,8 @@ Generate AI-powered audio assets for your game.
 1. Enter description (e.g., "sword swing whoosh", "coin pickup sound")
 2. Set duration:
    - **0 seconds**: Auto-duration (recommended)
-   - **1-10 seconds**: Specific length
+   - **1-20 seconds**: Specific length
+   - 0.2 credits per second generated, at least 1 credit
 3. Enable **Prompt Augmentation** for enhanced descriptions; **Loop** makes a sound effect that loops seamlessly
 4. Click **Generate Sound Effect**
 5. Preview the audio
@@ -467,9 +514,10 @@ Generate AI-powered audio assets for your game.
 
 1. Enter music description (e.g., "upbeat electronic game music", "fantasy adventure theme")
 2. Optionally add lyrics
-3. Enable **Prompt Augmentation** for better results; **Loop** makes music that loops seamlessly
-4. Click **Generate Music**
-5. Preview and save to `Assets/Audio/Music/`
+3. Pick a **Duration**: Auto, or 10 seconds to 5 minutes. 1 credit per minute generated, at least 1 credit
+4. Enable **Prompt Augmentation** for better results; **Loop** makes music that loops seamlessly
+5. Click **Generate Music**
+6. Preview and save to `Assets/Audio/Music/`
 
 **Tips:**
 - Specify genre: "8-bit chiptune", "orchestral epic"
@@ -496,12 +544,13 @@ Clone a specific voice from a sample.
 
 **Workflow:**
 
-1. Enter text to speak (max 250 characters)
+1. Enter text to speak (max 1,000 characters)
 2. Provide voice sample:
    - Enter URL to audio file, or
-   - Upload/encode base64 audio
+   - **Select from Project** (MP3, WAV, OGG, M4A or FLAC, up to 15MB), or
+   - Paste base64 audio
 3. Optionally add a **Delivery** note for how the line is said (e.g. "angry, shouting"; max 50 characters)
-4. Click **Generate Speech** (2 credits)
+4. Click **Generate Speech** (10 credits per 1,000 characters, at least 0.5; the price for your text is shown next to it)
 5. Save to `Assets/Audio/Speech/`
 
 **Requirements:**
@@ -511,14 +560,14 @@ Clone a specific voice from a sample.
 
 ### Speech (Preset)
 
-Use pre-configured voices with emotion or delivery control (1 credit).
+Use pre-configured voices with emotion or delivery control (5 credits per 1,000 characters, at least 0.5).
 
 **Workflow:**
 
-1. Enter text to speak (max 250 characters)
+1. Enter text to speak (max 1,000 characters)
 2. Select **Voice Preset** (35 options in two families):
+   - First-name voices (21, listed first; Rachel by default): Rachel, Aria, Roger, Sarah, Laura, Charlie, and more
    - Descriptive voices (14): Serious woman, Calm woman, Fast-paced woman, Patient man, Deep voice man, Teen boy, Sweet girl, and more
-   - First-name voices (21): Rachel, Aria, Roger, Sarah, Laura, Charlie, and more
 3. The next control depends on the family:
    - Descriptive voices: select **Emotion** (8 options: Default, Happy, Sad, Angry, Fearful, Disgusted, Surprised, Neutral)
    - First-name voices: type an optional **Delivery** note (e.g. "whispering, out of breath"; max 50 characters). These voices have no emotion setting
@@ -528,6 +577,16 @@ Use pre-configured voices with emotion or delivery control (1 credit).
 **When to Use:**
 - **Preset**: Consistent voice across multiple lines, quick setup
 - **Clone**: Specific voice match, custom voice actor
+
+### From a Sample
+
+Start from audio you already have. **Use as Sample** on any generated audio hands it over (audio made on Ludo in the last 30 days brings its type and lyrics along), or paste a URL, or **Select from Project** (up to 15MB). **The Sample Is** tells Ludo what kind of audio it is; left on detect, Ludo works it out.
+
+- **Remix**: a variation that keeps the sample's length and shape ("turn this into a metal version"). A description is optional for music (a plain variation) and required for a sound effect or ambiance. For a song, new **Lyrics** replace its own ("instrumental" removes the vocals). **Change Strength** (0-1) sets how far it departs; **Loop** makes it loop. A voice cannot be remixed
+- **Extend**: continues the sample seamlessly. **Total Length** is the result's length, the sample included (0 adds about 30 s), up to 300 s; only the added part is charged. An optional description says how it continues, and lyrics are sung in the new part. A voice cannot be extended
+- **Same Style**: a new piece in the sample's style ("tense boss fight"; required), up to 300 s. A voice as the sample gives a song sung in that voice
+
+All three cost 1 credit per minute generated, at least 1 credit. **Save Audio** saves the result; **Use as Sample** feeds it back in.
 
 ---
 
@@ -722,7 +781,7 @@ Generations run as jobs on Ludo's queue. While one runs, the status line shows "
 
 **Solutions:**
 - Verify all required fields are filled
-- Check character limits (speech: 250 chars, voice: 100 chars, delivery: 50 chars)
+- Check character limits (speech: 1,000 chars, voice: 100 chars, delivery: 50 chars)
 - Ensure values are within valid ranges
 - Use supported formats (GLB for models, etc.)
 
@@ -834,8 +893,9 @@ The official documentation includes:
 The API provides programmatic access to all plugin features:
 
 - **Images & Animation**: Sprites, icons, UI assets, textures, spritesheet animations
-- **Video & 3D**: Motion videos, 2D-to-3D model conversion, rigging, 3D animation, Directional Sprites
-- **Audio**: Sound effects, music, voice generation, speech cloning
+- **Video & 3D**: Motion videos, 2D-to-3D model conversion, rigging, 3D animation, Directional Sprites, 3D export
+- **Tilesets**: base tiles, terrain and lines tilesets, tileset edits
+- **Audio**: Sound effects, music, voice generation, speech cloning, remix, extend, same style
 
 ### Integration Use Cases
 
@@ -1074,11 +1134,13 @@ This ensures:
 | Feature | Limit |
 |---------|-------|
 | Voice Text | 100 characters |
-| Speech Text | 250 characters |
+| Speech Text | 1,000 characters |
 | Delivery note | 50 characters |
-| Sound Effect Duration | 0-10 seconds |
+| Sound Effect Duration | 0-20 seconds |
+| Music / Extend / Same Style Duration | up to 300 seconds |
 | Batch Image Generation | 1-8 images |
-| 3D Model Face Count | 1,000-200,000 |
+| 3D Model Face Count | 1,000-200,000 (Low Poly: up to 10,000) |
+| Export 3D animations | 30 per file |
 | 3D Texture Size | 1024 or 2048 |
 | Generation wait (any job) | Up to 30 minutes |
 
@@ -1153,8 +1215,8 @@ Each voice family supports its own subset of these.
 
 ## Version Information
 
-**Plugin Version**: 1.0.8  
-**Last Updated**: November 2026  
+**Plugin Version**: 1.0.9  
+**Last Updated**: December 2026  
 **Unity Compatibility**: 2020.2+  
 **API Version**: Ludo AI API v1
 

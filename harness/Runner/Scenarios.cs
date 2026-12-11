@@ -71,6 +71,9 @@ public static class Scenarios
         if (b.Length >= 3 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F') return "gif";
         if (b.Length >= 8 && b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p') return "mp4";
         if (b.Length >= 4 && b[0] == 'O' && b[1] == 'g' && b[2] == 'g' && b[3] == 'S') return "ogg";
+        if (b.Length >= 4 && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4) return "zip";
+        if (b.Length >= 1 && b[0] == '{') return "json";
+        if (b.Length >= 5 && b[0] == 's' && b[1] == 'o' && b[2] == 'l' && b[3] == 'i' && b[4] == 'd') return "stl";
         return "unknown";
     }
 
@@ -349,14 +352,14 @@ public static class Scenarios
         c.Check(body?["back_image"] != null, "prop: back view not sent");
         c.Check(body?["rig"] == null && body?["rig_type"] == null, $"rig fields sent without Also Rig ({body})");
 
-        // hero: front image only, even with a back view still in the field
+        // hero: takes the back view too (every model does since Nov 25 2026)
         p.Set("model3DModel", "hero");
         p.Set("model3DRig", true);
         p.Click("Create 3D Model");
         c.Require(p.RunUntilIdle(30), "hero creation never finished: " + p.Status);
         body = LastBody(c, "/assets/3d-model");
         c.Check((string)body?["model"] == "hero", $"model not sent as hero ({body})");
-        c.Check(body?["back_image"] == null, "hero: back_image sent (the API answers it with a 400)");
+        c.Check(body?["back_image"] != null, "hero: back view not sent (every model takes it)");
         c.Check(body?["rig"]?.GetValue<bool>() == true && (string)body?["joint_naming"] == "mixamo", $"rig fields not sent ({body})");
         // Create rigs with the general rig: the API takes no rig type there.
         c.Check(body?["rig_type"] == null, $"rig_type sent on create, which takes none ({body})");
@@ -1262,6 +1265,16 @@ public static class Scenarios
         int posts = c.Api.Posts("/api/assets/image/upscale").Count;
         c.Check(!ButtonEnabled(p, "Upscale Image (0.5 credits)"), "a 2048px image can be sent for upscaling");
         c.Check(c.Api.Posts("/api/assets/image/upscale").Count == posts, "an oversize image was sent");
+
+        // over 3 megapixels, though under 2048px: refused too (the API's own rule since Nov 19 2026)
+        File.WriteAllBytes(file, UnityEngine.FakeImage.Png(1900, 1700));
+        p.Click("Select from Project");
+        c.Check(!ButtonEnabled(p, "Upscale Image (0.5 credits)"), "a 1900x1700 (3.2 MP) image can be sent for upscaling");
+        // exactly 3 megapixels goes through
+        File.WriteAllBytes(file, UnityEngine.FakeImage.Png(2000, 1500));
+        p.Click("Select from Project");
+        c.Check(ButtonEnabled(p, "Upscale Image (0.5 credits)"), "a 2000x1500 (3.0 MP) image is refused, but the API takes it");
+        c.Check(c.Api.Posts("/api/assets/image/upscale").Count == posts, "an oversize image was sent");
         c.CheckClean(p);
     }
 
@@ -1418,9 +1431,9 @@ public static class Scenarios
         var p = c.NewPlugin();
         var screens = new (string tab, string field, string[] subs)[]
         {
-            ("Sprites", "currentSpriteTab", new[] { "Image", "ImageToSpritesheet", "Upscale", "Edit" }),
-            ("Models", "currentModelTab", new[] { "Create", "Rig", "Animate", "Directional" }),
-            ("Audio", "currentAudioTab", new[] { "SoundEffect", "Music", "Voice", "Speech", "SpeechPreset" }),
+            ("Sprites", "currentSpriteTab", new[] { "Image", "ImageToSpritesheet", "Upscale", "Edit", "Tileset" }),
+            ("Models", "currentModelTab", new[] { "Create", "Rig", "Animate", "Directional", "Export" }),
+            ("Audio", "currentAudioTab", new[] { "SoundEffect", "Music", "Voice", "Speech", "SpeechPreset", "FromSample" }),
             ("Settings", null, new string[] { null }),
         };
         foreach (var (tab, field, subs) in screens)
@@ -1487,9 +1500,22 @@ public static class Scenarios
         ("voicePresetOptions", "/audio/speech-preset", "voice_preset_id"),
         ("emotionOptions", "/audio/speech-preset", "emotion"),
         ("languageOptions", "/audio/speech-preset", "language"),
+        ("snapColorsOptions", "/assets/sprite/animate", "snap_colors"),
+        ("snapColorsOptions", "/assets/sprite/transfer-motion", "snap_colors"),
+        ("exportFormatOptions", "/assets/3d-model/export", "format"),
+        ("tileGridOptions", "/assets/tile", "grid"),
+        ("tileGridOptions", "/assets/tileset", "grid"),
+        ("tileImageTypeOptions", "/assets/tile", "image_type"),
+        ("artStyleOptions", "/assets/tile", "art_style"),
+        ("tilesetKindOptions", "/assets/tileset", "kind"),
+        ("tilesetShapeOptions", "/assets/tileset", "shape"),
+        ("sampleTypeOptions", "/audio/transform", "sample_type"),
+        ("sampleTypeOptions", "/audio/extend", "sample_type"),
+        ("sampleTypeOptions", "/audio/same-style", "sample_type"),
     };
 
-    static readonly HashSet<string> UiOnlyValues = new() { "default", "Any style", "Any perspective" };
+    // UI-only values the plugin never sends (it leaves the field out).
+    static readonly HashSet<string> UiOnlyValues = new() { "default", "Any style", "Any perspective", "auto" };
 
     static void DropdownsMatchContract(Ctx c)
     {
@@ -1593,6 +1619,340 @@ public static class Scenarios
         c.CheckClean(p, "/assets/image");
     }
 
+    // ---------------------------------------------------------------- 1.0.9: Dec 2026 API round
+
+    // Low Poly: its own model, faces brought down to its 10,000 cap; the back view goes with it.
+    static void Model3DLowPoly(Ctx c)
+    {
+        var p = c.NewPlugin();
+        Tab(p, "Models", "currentModelTab", "Create");
+        p.Set("model3DImageUrl", FakeFile(c, "front.png"));
+        p.Set("model3DBackImageUrl", FakeFile(c, "back.png"));
+        p.Set("model3DModel", "low-poly");
+        p.Set("model3DTargetFaces", 50000);
+        p.Gui();
+        p.Click("Create 3D Model");
+        c.Require(p.RunUntilIdle(30), "low-poly creation never finished: " + p.Status);
+        var body = LastBody(c, "/assets/3d-model");
+        c.Check((string)body?["model"] == "low-poly", $"model not sent as low-poly ({body})");
+        c.Check(body?["target_num_faces"]?.GetValue<double>() <= 10000, $"low-poly sent {body?["target_num_faces"]} faces");
+        c.Check(body?["back_image"] != null, "low-poly: back view not sent");
+        // back on Prop, the target set before is still the one sent
+        p.Set("model3DModel", "prop");
+        p.Click("Create 3D Model");
+        c.Require(p.RunUntilIdle(30), "prop creation never finished");
+        c.Check(LastBody(c, "/assets/3d-model")?["target_num_faces"]?.GetValue<double>() == 50000, $"Low Poly lowered Prop's face target for good ({LastBody(c, "/assets/3d-model")?["target_num_faces"]})");
+        c.CheckClean(p, "/assets/3d-model");
+    }
+
+    // A rig that fails the humanoid check: said on Create and on Rig, the model kept.
+    static void RigNotAnimatable(Ctx c)
+    {
+        var p = c.NewPlugin(new FakeLudoApi.Behavior { NotAnimatable = true });
+        Tab(p, "Models", "currentModelTab", "Create");
+        p.Set("model3DImageUrl", FakeFile(c, "dragon.png"));
+        p.Set("model3DRig", true);
+        p.Click("Create 3D Model");
+        c.Require(p.RunUntilIdle(30), "creation never finished: " + p.Status);
+        c.Check(p.Status.Contains("humanoid"), $"create: the failed humanoid check is not said: '{p.Status}'");
+        c.Check(PluginDriver.Prop(p.Get("currentRigged3DModel"), "Animatable") is false, "create: animatable false not carried to the rigged model");
+        p.Gui();
+        c.Check(Harness.Labels.Any(l => l.Contains("did not pass the humanoid check")), "create: no note under the model");
+
+        Tab(p, "Models", "currentModelTab", "Rig");
+        p.Set("model3DRigModelInput", FakeFile(c, "dragon.glb"));
+        p.Click("Rig Model");
+        c.Require(p.RunUntilIdle(30), "rig never finished: " + p.Status);
+        c.Check(p.Status.Contains("humanoid"), $"rig: the failed humanoid check is not said: '{p.Status}'");
+        p.Gui();
+        c.Check(Harness.Labels.Any(l => l.Contains("did not pass the humanoid check")), "rig: no note under the model");
+        c.CheckClean(p);
+
+        // a model that passes says nothing about it
+        var q = c.NewPlugin();
+        Tab(q, "Models", "currentModelTab", "Rig");
+        q.Set("model3DRigModelInput", FakeFile(c, "knight.glb"));
+        q.Click("Rig Model");
+        c.Require(q.RunUntilIdle(30), "rig never finished: " + q.Status);
+        c.Check(!q.Status.Contains("humanoid"), $"an animatable rig warns: '{q.Status}'");
+    }
+
+    // Export 3D: from a created model, from Animate 3D candidates (one FBX with the clips),
+    // the formats' rules, and the saved file's type.
+    static void Export3D(Ctx c)
+    {
+        var p = c.NewPlugin();
+        c.Require(p.Has("exportModelInput"), "no Export 3D in this build");
+        Tab(p, "Models", "currentModelTab", "Create");
+        p.Set("model3DImageUrl", FakeFile(c, "crate.png"));
+        p.Click("Create 3D Model");
+        c.Require(p.RunUntilIdle(30), "creation never finished: " + p.Status);
+        string modelUrl = (string)PluginDriver.Prop(p.Get("current3DModel"), "ModelUrl");
+        p.Click("Export (FBX, OBJ, ...)");
+        c.Check(p.Get("currentModelTab").ToString() == "Export", "'Export' did not open Export 3D");
+        c.Check(p.Get<string>("exportModelInput") == modelUrl, "the model did not reach Export 3D");
+
+        p.Click("Export 3D Model (free)");
+        c.Require(p.RunUntilIdle(30), "FBX export never finished: " + p.Status);
+        var body = LastBody(c, "/assets/3d-model/export");
+        c.Check((string)body?["format"] == "fbx" && (string)body?["model"] == modelUrl && body?["animations"] == null, $"plain FBX export sent {body}");
+        string zip = ClickSave(c, p, "Save Exported File", "zip");
+        c.Check(zip != null && zip.EndsWith(".zip"), $"FBX export not saved as a .zip ({zip})");
+
+        // geometry only
+        p.Set("exportFormat", "stl");
+        p.Click("Export 3D Model (free)");
+        c.Require(p.RunUntilIdle(30), "STL export never finished");
+        ClickSave(c, p, "Save Exported File", "stl");
+
+        // glb needs animations: not sendable without
+        p.Set("exportFormat", "glb");
+        int posts = c.Api.Posts("/api/assets/3d-model/export").Count;
+        c.Check(!ButtonEnabled(p, "Export 3D Model (free)"), "a GLB export without animations can be sent");
+
+        // animate the model, then one FBX with the candidates
+        Tab(p, "Models", "currentModelTab", "Animate");
+        p.Set("model3DAnimateModelInput", modelUrl);
+        p.Set("model3DAnimateNumVariants", 3);
+        p.Click("Animate 3D Model");
+        c.Require(p.RunUntilIdle(30), "animate never finished: " + p.Status);
+        p.Click("Export Model with These Animations (FBX)");
+        c.Check(p.Get("currentModelTab").ToString() == "Export", "the clips did not open Export 3D");
+        c.Check((string)p.Get("exportFormat") == "fbx", "'Export Model with These Animations (FBX)' did not pick FBX");
+        p.Click("Export 3D Model (free)");
+        c.Require(p.RunUntilIdle(30), "FBX with clips never finished: " + p.Status);
+        body = LastBody(c, "/assets/3d-model/export");
+        var clips = body?["animations"] as JsonArray;
+        c.Check(clips != null && clips.Count == 3, $"expected 3 animations in the export, got {body?["animations"]}");
+        c.Check(clips != null && clips.All(a => ((string)a!["animation_url"]).EndsWith(".glb") && !string.IsNullOrEmpty((string)a["name"])), $"animations without url or name: {clips}");
+        c.Check((string)body?["model"] == modelUrl, "the clips were exported with another model than the one they were made for");
+        c.Check((int)PluginDriver.Prop(p.Get("currentExport"), "Animations")! == 3, "the result's animation count not read");
+
+        // an animation pasted by url, and removed again
+        p.Set("exportAnimationUrlInput", FakeFile(c, "extra.glb"));
+        p.Click("Add Animation");
+        c.Check(PluginDriver.Count(p.Get("exportAnimations")) == 4, "'Add Animation' did not add it");
+        p.Click("Remove");
+        c.Check(PluginDriver.Count(p.Get("exportAnimations")) == 3, "'Remove' did not remove one");
+
+        // names are unique in the request even when the clips share one (the API refuses repeats)
+        foreach (var a in (IEnumerable)p.Get("exportAnimations")) a.GetType().GetProperty("Name")!.SetValue(a, "idle");
+        p.Click("Export 3D Model (free)");
+        c.Require(p.RunUntilIdle(30), "export with repeated names never finished");
+        var names = (LastBody(c, "/assets/3d-model/export")?["animations"] as JsonArray)?.Select(a => (string)a!["name"]).ToList() ?? new List<string>();
+        c.Check(names.Count == 3 && names.Distinct().Count() == 3, $"repeated clip names sent: {string.Join(", ", names)}");
+        // obj takes no animations: none sent
+        p.Set("exportFormat", "obj");
+        p.Click("Export 3D Model (free)");
+        c.Require(p.RunUntilIdle(30), "OBJ export never finished");
+        c.Check(LastBody(c, "/assets/3d-model/export")?["animations"] == null, "OBJ export sent animations");
+        c.CheckClean(p, "/assets/3d-model/export");
+    }
+
+    // Tileset: base tiles fill the slots, a terrain set and a lines set, the save writes the
+    // atlas, its normal map and the tile layout, and an edit makes a new set.
+    static void Tileset(Ctx c)
+    {
+        var p = c.NewPlugin();
+        c.Require(p.Has("tileGrid"), "no Tileset in this build");
+        Tab(p, "Sprites", "currentSpriteTab", "Tileset");
+        p.Set("tilePrompt", "lush grass");
+        p.Set("tileArtStyle", "16-Bit"); // an old id: goes out under its new name
+        p.Click("Make Tile (0.5 credits)");
+        c.Require(p.RunUntilIdle(30), "tile never finished: " + p.Status);
+        var body = LastBody(c, "/assets/tile");
+        c.Check((string)body?["grid"] == "square" && (string)body?["image_type"] == "texture" && (int)body?["n"]!.GetValue<double>()! == 1, $"tile request {body}");
+        c.Check((string)body?["art_style"] == "8-Bit Pixel", $"art style sent as {body?["art_style"]}");
+        c.Check(!string.IsNullOrEmpty(p.Get<string>("tilesetTileA")), "the first ground tile did not become terrain A");
+
+        p.Set("tilePrompt", "sand");
+        p.Set("tileCount", 2);
+        p.Set("tileReference", FakeFile(c, "style.png"));
+        p.Click("Make Tiles (1 credits)");
+        c.Require(p.RunUntilIdle(30), "tiles never finished: " + p.Status);
+        body = LastBody(c, "/assets/tile");
+        c.Check(body?["reference_image"] != null && body?["art_style"] == null, $"a reference must replace the art style ({body})");
+        c.Check(PluginDriver.Count(p.Get("currentTiles")) == 2, "expected 2 candidate tiles");
+        c.Check(!string.IsNullOrEmpty(p.Get<string>("tilesetTileB")), "the second ground tile did not become terrain B");
+        ClickSave(c, p, "Save Tile", "png");
+
+        p.Set("tilesetTransition", "white sea foam");
+        p.Set("tilesetShape", "jagged");
+        p.Set("tilesetSaveNormals", true);
+        p.Click("Build Tileset (1 credit)");
+        c.Require(p.RunUntilIdle(30), "tileset never finished: " + p.Status);
+        body = LastBody(c, "/assets/tileset");
+        c.Check((string)body?["kind"] == "terrain" && body?["tile_a"] != null && body?["tile_b"] != null, $"terrain set request {body}");
+        c.Check((string)body?["transition"] == "white sea foam" && (string)body?["shape"] == "jagged" && body?["save_normals"]?.GetValue<bool>() == true, $"set options not sent {body}");
+        c.Require(p.Get("currentTileset") != null, "no tileset");
+
+        ClickSave(c, p, "Save Tileset", null);
+        // Three files land together (atlas, its normal map, the layout): find the atlas.
+        string atlas = Directory.GetFiles(c.OutDir, "Tileset_*.png").FirstOrDefault(f => !f.EndsWith("_normal.png"));
+        c.Check(atlas != null && Sniff(File.ReadAllBytes(atlas)) == "png", "no tileset atlas saved as PNG");
+        if (atlas != null)
+        {
+            string dir = Path.GetDirectoryName(atlas)!, name = Path.GetFileNameWithoutExtension(atlas);
+            c.Check(File.Exists(Path.Combine(dir, name + "_normal.png")), "the atlas's normal map was not saved next to it");
+            string layoutPath = Path.Combine(dir, name + ".tiles.json");
+            c.Check(File.Exists(layoutPath), "no .tiles.json next to the atlas");
+            if (File.Exists(layoutPath))
+            {
+                var layout = JsonNode.Parse(File.ReadAllText(layoutPath))!;
+                c.Check(layout["tiles"]?.AsArray().Count == 16 && (int)layout["columns"]! == 4 && (string)layout["kind"] == "terrain" && (string)layout["atlas"] == Path.GetFileName(atlas), $"layout file: {layout.ToJsonString()[..Math.Min(200, layout.ToJsonString().Length)]}");
+                c.Check(layout["tiles"]![0]!["corners"] != null, "terrain tiles carry no corners");
+            }
+        }
+
+        // edit the whole set
+        string firstAtlas = (string)PluginDriver.Prop(p.Get("currentTileset"), "AtlasUrl");
+        p.Set("tilesetEditPrompt", "cover the ground in snow");
+        p.Click("Edit Tileset (1 credit)");
+        c.Require(p.RunUntilIdle(30), "tileset edit never finished: " + p.Status);
+        body = LastBody(c, "/assets/tileset/edit");
+        c.Check((string)body?["atlas_url"] == firstAtlas && (string)body?["prompt"] == "cover the ground in snow", $"edit request {body}");
+        c.Check((string)PluginDriver.Prop(p.Get("currentTileset"), "AtlasUrl") != firstAtlas, "the edit did not replace the shown set");
+
+        // a lines set on an isometric grid: the line tile goes to slot B, no ground needed
+        p.Set("tilesetTileA", "");
+        p.Set("tilesetTileB", "");
+        p.Set("tileGrid", "diamond");
+        p.Set("tileImageType", "sprite-tiling-horizontal");
+        p.Set("tileReference", "");
+        p.Set("tileCount", 1);
+        p.Set("tilePrompt", "a wooden fence");
+        p.Click("Make Tile (0.5 credits)");
+        c.Require(p.RunUntilIdle(30), "line tile never finished");
+        c.Check((string)p.Get("tilesetKind") == "lines" && !string.IsNullOrEmpty(p.Get<string>("tilesetTileB")), "a line tile did not set up a lines set");
+        p.Set("tilesetShape", "default");
+        p.Set("tilesetSaveNormals", false);
+        p.Click("Build Tileset (1 credit)");
+        c.Require(p.RunUntilIdle(30), "lines set never finished: " + p.Status);
+        body = LastBody(c, "/assets/tileset");
+        c.Check((string)body?["kind"] == "lines" && (string)body?["grid"] == "diamond" && body?["tile_a"] == null && body?["shape"] == null, $"lines set request {body}");
+        c.CheckClean(p);
+
+        // a terrain set cannot be built without terrain A
+        p.Set("tilesetKind", "terrain");
+        c.Check(!ButtonEnabled(p, "Build Tileset (1 credit)"), "a terrain set without terrain A can be sent");
+    }
+
+    // Audio limits and prices since Dec 2026: 20 s effects, 300 s music, 1,000-character speech.
+    static void AudioLimits(Ctx c)
+    {
+        Audio(c, "SoundEffect", "/audio/sound-effect", p => { p.Set("soundEffectDescription", "thunder roll"); p.Set("soundEffectDuration", 20f); }, "Generate Sound Effect", "currentSoundEffect", "Save Sound Effect");
+        c.Check(LastBody(c, "/audio/sound-effect")?["duration"]?.GetValue<double>() == 20, "a 20 s sound effect not sent");
+        Audio(c, "Music", "/audio/music", p => { p.Set("musicDescription", "epic battle"); p.Set("musicDuration", 300); }, "Generate Music", "currentMusic", "Save Music");
+        c.Check(LastBody(c, "/audio/music")?["duration"]?.GetValue<double>() == 300, "a 300 s track not sent");
+        string text = new string('a', 1000);
+        Audio(c, "SpeechPreset", "/audio/speech-preset", p => p.Set("speechPresetText", text), "Generate Speech", "currentSpeechPreset", "Save Speech");
+        var body = LastBody(c, "/audio/speech-preset");
+        c.Check(((string)body?["text"])?.Length == 1000, "1,000 characters of speech not sent");
+        c.Check((string)body?["voice_preset_id"] == "Rachel", $"the default voice is {body?["voice_preset_id"]}, not Rachel (listed first by the API)");
+
+        // the price shown follows the text
+        var p2 = c.NewPlugin();
+        Tab(p2, "Audio", "currentAudioTab", "Speech");
+        p2.Set("speechText", new string('b', 400));
+        p2.Gui();
+        c.Check(Harness.Labels.Any(l => l.Contains("400/1000") && l.Contains("4 credits")), $"clone speech: 400 characters not priced at 4 credits ({Harness.Labels.FirstOrDefault(l => l.Contains("/1000"))})");
+        p2.Set("speechText", new string('b', 1200));
+        p2.Gui();
+        c.Check(p2.Get<string>("speechText").Length == 1000, "speech text not held to 1,000 characters");
+    }
+
+    // From a Sample: a result handed over, each mode's request, and the rules.
+    static void FromSample(Ctx c)
+    {
+        var p = c.NewPlugin();
+        c.Require(p.Has("sampleInput"), "no From a Sample in this build");
+        Tab(p, "Audio", "currentAudioTab", "Music");
+        p.Set("musicDescription", "village theme");
+        p.Click("Generate Music");
+        c.Require(p.RunUntilIdle(30), "music never finished");
+        string url = (string)PluginDriver.Prop(p.Get("currentMusic"), "Url");
+        p.Click("Use as Sample (Remix, Extend, Same Style)");
+        c.Check(p.Get("currentAudioTab").ToString() == "FromSample" && p.Get<string>("sampleInput") == url, "'Use as Sample' did not hand the track over");
+
+        // remix of music: no prompt needed, no duration sent
+        p.Set("sampleLyrics", "instrumental");
+        p.Click("Remix Audio");
+        c.Require(p.RunUntilIdle(30), "remix never finished: " + p.Status);
+        var body = LastBody(c, "/audio/transform");
+        c.Check((string)body?["sample"] == url && body?["duration"] == null && body?["sample_type"] == null && (string)body?["lyrics"] == "instrumental", $"remix request {body}");
+        c.Check(body?["modification_strength"]?.GetValue<double>() == 0.5, "remix strength not sent at its default");
+        c.Require(p.Get("currentSampleAudio") != null, "no remix result");
+        ClickSave(c, p, "Save Audio", "mp3");
+
+        // a sound effect remix needs a prompt
+        p.Set("sampleType", "sfx");
+        p.Set("samplePrompt", "");
+        c.Check(!ButtonEnabled(p, "Remix Audio"), "a sound effect remix without a prompt can be sent");
+        p.Set("samplePrompt", "make it metallic");
+        p.Click("Remix Audio");
+        c.Require(p.RunUntilIdle(30), "sfx remix never finished");
+        c.Check((string)LastBody(c, "/audio/transform")?["sample_type"] == "sfx", "sample type not sent");
+
+        // a voice is only a sample for Same Style
+        p.Set("sampleType", "speech");
+        p.Gui();
+        c.Check((string)p.Get("sampleType") != "speech", "Remix keeps a voice as the sample type");
+
+        // extend: total length, no strength or loop
+        p.Set("sampleMode", "extend");
+        p.Set("sampleType", "auto");
+        p.Set("samplePrompt", "");
+        p.Set("sampleDuration", 120);
+        p.Click("Extend Audio");
+        c.Require(p.RunUntilIdle(30), "extend never finished");
+        body = LastBody(c, "/audio/extend");
+        c.Check(body?["duration"]?.GetValue<double>() == 120 && body?["modification_strength"] == null && body?["loop"] == null && body?["prompt"] == null, $"extend request {body}");
+
+        // a voice handed over goes to Same Style, the only mode that takes one
+        var v = c.NewPlugin();
+        Tab(v, "Audio", "currentAudioTab", "SpeechPreset");
+        v.Set("speechPresetText", "Hello there");
+        v.Click("Generate Speech");
+        c.Require(v.RunUntilIdle(30), "speech never finished");
+        v.Click("Use as Sample (Remix, Extend, Same Style)");
+        c.Check((string)v.Get("sampleMode") == "same_style" && (string)v.Get("sampleType") == "speech", $"a voice sample landed on {v.Get("sampleMode")}/{v.Get("sampleType")}");
+
+        // same style: prompt required, a voice allowed, from a project file
+        p.Set("sampleMode", "same_style");
+        string file = Path.Combine(c.OutDir, "voice.mp3");
+        File.WriteAllBytes(file, FakeLudoApi.FileBytes("x.mp3"));
+        Harness.OpenFilePanel = (title, ext) => title.Contains("Sample") ? file : "";
+        p.Click("Select from Project");
+        c.Check(p.Get<string>("sampleInput").StartsWith("data:audio/mpeg;base64,"), "a project mp3 not loaded as data:audio/mpeg");
+        p.Set("sampleType", "speech");
+        p.Set("samplePrompt", "");
+        c.Check(!ButtonEnabled(p, "Generate in Same Style"), "Same Style without a prompt can be sent");
+        p.Set("samplePrompt", "a sea shanty");
+        p.Set("sampleDuration", 60);
+        p.Set("sampleLoop", true);
+        p.Click("Generate in Same Style");
+        c.Require(p.RunUntilIdle(30), "same style never finished");
+        body = LastBody(c, "/audio/same-style");
+        c.Check((string)body?["sample_type"] == "speech" && body?["duration"]?.GetValue<double>() == 60 && body?["loop"]?.GetValue<bool>() == true && (string)body?["prompt"] == "a sea shanty", $"same style request {body}");
+        c.CheckClean(p);
+    }
+
+    // Snap Colors on pixel-art sheets, from a description and from an Animation Clip.
+    static void SnapColors(Ctx c)
+    {
+        var p = c.NewPlugin(new FakeLudoApi.Behavior { PollsUntilDone = 1, PollAfterMs = 1 });
+        Tab(p, "Sprites", "currentSpriteTab", "ImageToSpritesheet");
+        p.Set("spritesheetInitialImageUrl", FakeFile(c, "pixel-knight.png"));
+        p.Click("Animate Sprite");
+        c.Require(p.RunUntilIdle(20), "animate never finished");
+        c.Check((string)LastBody(c, "/assets/sprite/animate")?["snap_colors"] == "adaptive", "snap_colors not sent at its default");
+        p.Set("spritesheetSnapColors", "strict");
+        p.Click("Animate Sprite");
+        c.Require(p.RunUntilIdle(20), "animate never finished");
+        c.Check((string)LastBody(c, "/assets/sprite/animate")?["snap_colors"] == "strict", "snap_colors strict not sent");
+        c.CheckClean(p, "/assets/sprite/animate");
+    }
+
     // ---------------------------------------------------------------- registry
 
     public static class LiveState
@@ -1633,6 +1993,13 @@ public static class Scenarios
         new("generate", "audio: preset voice families (emotion vs delivery)", SpeechPresetFamilies),
         new("generate", "audio: voice from character image", VoiceFromImage),
         new("generate", "audio: speech clone with delivery", SpeechCloneDelivery),
+        new("generate", "3D: low poly model, face cap, back view", Model3DLowPoly),
+        new("generate", "3D: rig that fails the humanoid check is said", RigNotAnimatable),
+        new("generate", "3D: export to FBX / STL, with Animate 3D clips, format rules", Export3D),
+        new("generate", "tileset: tiles, terrain and lines sets, save with layout, edit", Tileset),
+        new("generate", "audio: 20 s effects, 300 s music, 1,000-character speech, prices", AudioLimits),
+        new("generate", "audio: from a sample (remix, extend, same style)", FromSample),
+        new("generate", "animate: snap colors for pixel art", SnapColors),
         new("failure", "job fails: reason shown, no result", JobFails),
         new("failure", "submit 429 queue full: reason shown", QueueFull),
         new("failure", "bad API key: reason shown", BadApiKey),
