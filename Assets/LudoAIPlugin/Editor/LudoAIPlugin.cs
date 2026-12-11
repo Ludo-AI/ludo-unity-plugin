@@ -21,7 +21,7 @@ public class LudoAIPlugin : EditorWindow
     // Release version, sent on every API request as x-ludo-tool-version so Ludo can see
     // which builds are still in use. Bump it with every change under Assets/ (and the
     // README and package name to match): tools/check-version.py enforces this.
-    public const string PluginVersion = "1.0.9";
+    public const string PluginVersion = "1.0.10";
 
     // API key and URL for making requests to Ludo AI
     private string apiKey = ""; // API key loaded from EditorPrefs - user must input their own key
@@ -52,11 +52,11 @@ public class LudoAIPlugin : EditorWindow
     private ModelTabState currentModelTab = ModelTabState.Create;
 
     // Sprite tab sub-state
-    private enum SpriteTabState { Image, ImageToSpritesheet, Upscale, Edit, Tileset }
+    private enum SpriteTabState { Image, ImageToSpritesheet, EditSpritesheet, Upscale, Edit, Tileset }
     private SpriteTabState currentSpriteTab = SpriteTabState.Image;
 
     // Audio tab sub-state
-    private enum AudioTabState { SoundEffect, Music, Voice, Speech, SpeechPreset, FromSample }
+    private enum AudioTabState { SoundEffect, Music, Ambiance, Voice, Speech, SpeechPreset, FromSample }
     private AudioTabState currentAudioTab = AudioTabState.SoundEffect;
 
     private GeneratedSprite selectedSprite = null;
@@ -283,16 +283,59 @@ public class LudoAIPlugin : EditorWindow
     private int editMaskHeight = 0;
     private List<GeneratedImage> editResults = new List<GeneratedImage>();
     private Vector2 editScrollPosition;
-    private readonly string[] editModeOptions = { "edit", "mask_replace", "mask_erase", "pixel_art", "normal_map" };
-    private readonly string[] editModeLabels = { "Edit Image", "Edit with Mask", "Erase with Mask", "Convert to Pixel Art", "Generate Normal Map" };
+    private readonly string[] editModeOptions = { "edit", "mask_replace", "mask_erase", "pixel_art", "normal_map", "svg" };
+    private readonly string[] editModeLabels = { "Edit Image", "Edit with Mask", "Erase with Mask", "Convert to Pixel Art", "Generate Normal Map", "Convert to SVG" };
     private readonly string[] editModeHints =
     {
         "Modifications with textual instructions. The whole image is redrawn, so colours and details outside the change can shift. 0.5 credits per result.",
         "Substitute the masked area with new content: only the white part of the mask changes. 1 credit per result.",
         "Remove the selected masked area: what is under the white part of the mask is erased. No prompt. 1 credit per result.",
         "Turn any image into pixel art, with the pixel size and number of colors you choose. The result is about the size of the image. Free.",
-        "The normal map of the image, for 2D lighting: the same size and transparency, one normal per art pixel for pixel art, tiling like the image for a seamless tile. Free. For new images and spritesheets, turn on Normal Map when generating them instead."
+        "The normal map of the image, for 2D lighting: the same size and transparency, one normal per art pixel for pixel art, tiling like the image for a seamless tile. Free. For new images and spritesheets, turn on Normal Map when generating them instead.",
+        "The same picture as vector shapes, at the image's own size. Works best on clean graphic styles: UI elements, icons, flat illustrations. 1 credit (nothing if the image can't be converted)."
     };
+    // Convert to SVG (POST /assets/image/svg, 1 credit, a job)
+    private SvgResult currentSvg = null;
+
+    // Edit Spritesheet (POST /assets/sprite/edit): a spritesheet generated in the last 7 days.
+    private string editSheetUrl = "";
+    private string editSheetMode = "prompt";
+    private string editSheetPrompt = "";
+    private List<string> editSheetImages = new List<string>();
+    private string editSheetImageInput = "";
+    private string editSheetModel = "hydra";
+    private float editSheetDuration = 0f; // 0 = keep the source's
+    private float editSheetSourceDuration = 0f; // the source's length when known (handed over), else 0
+    private int editSheetFrames = 0;       // 0 = keep the source's
+    private int editSheetFrameSize = int.MinValue; // keep the source's
+    private int editSheetCrop = 0;         // 0 keep, 1 on, 2 off
+    private bool editSheetLoop = true;
+    private int editSheetPixelGrid = 0;    // 0 keep, 1 on, 2 off
+    private string editSheetSnapColors = "keep";
+    private bool editSheetGif = false;
+    private bool editSheetSaveNormals = false;
+    private GeneratedSpritesheet currentEditedSheet = null;
+    private Vector2 editSheetScrollPosition;
+    private const int EditSheetMaxImages = 5;
+    private readonly string[] editSheetModeOptions = { "prompt", "outpaint", "fix_loop", "improve" };
+    private readonly string[] editSheetModeLabels = { "Edit with a Prompt", "Outpaint (extend the frame)", "Fix Loop", "Improve (Hydra sheets)" };
+    private readonly string[] editSheetModeHints =
+    {
+        "Re-prompt the animation: one short change (under about 50 words) per edit, e.g. \"make the sword glow\". Priced per model, for the duration.",
+        "Extends the frame beyond its borders, for a sprite cut off at the edge. Ludo picks the extra margin. A prompt is optional. 1 credit per second of the source's video.",
+        "Regenerates only the seam of the loop; the other frames look the same. For a sheet whose loop jumps. No prompt. 1 credit per second of the source's video.",
+        "Re-renders the animation with finer detail (the extra pass Hydra+ runs). Only for a sheet generated with Hydra, not an improved one. No prompt. 1 credit per second of the source's video."
+    };
+    // The models spritesheet edits take (Forge and Forge Pixel are legacy).
+    private readonly string[] editSheetModelOptions = { "hydra", "griffin-hd", "ignis" };
+    private readonly string[] editSheetModelLabels = { "Hydra (3 credits/s)", "Griffin (10 credits, 5 s)", "Ignis (1.5 credits/s)" };
+    private readonly string[] editSheetModelHints =
+    {
+        "Best motion and prompt adherence.",
+        "Highest resolution and best image fidelity.",
+        "Cheap alternative for appearance edits: the original motion is kept."
+    };
+    private readonly string[] keepOnOffLabels = { "Keep the source's", "On", "Off" };
     // Generate Normal Map (POST /assets/image/normal-map, free, a job)
     private GeneratedImage currentNormalMap = null; // Url = the source, NormalMapUrl = its map
     // Convert to Pixel Art (POST /assets/image/pixel-art, free and synchronous)
@@ -335,6 +378,14 @@ public class LudoAIPlugin : EditorWindow
     private float soundEffectDuration = 0f;
     private bool soundEffectAugment = true;
     private GeneratedAudio currentSoundEffect = null;
+
+    // Ambiance (POST /audio/ambiance): a looping background soundscape, billed like a sound effect.
+    private string ambianceDescription = "";
+    private float ambianceDuration = 0f; // 0 = auto
+    private bool ambianceLoop = true;
+    private bool ambianceAugment = true;
+    private GeneratedAudio currentAmbiance = null;
+    private const float AmbianceMaxSeconds = 20f;
 
     private string musicDescription = "";
     private string musicLyrics = "";
@@ -3426,6 +3477,11 @@ public class LudoAIPlugin : EditorWindow
             GUILayout.Label("It is in the OpenGL convention Unity reads; set its Texture Type to Normal map. Limited to 20 maps per 5 minutes.", EditorStyles.helpBox);
             action = "Generate Normal Map (free)";
         }
+        else if (editMode == "svg")
+        {
+            GUILayout.Label("Unity imports an .svg with the Vector Graphics package (com.unity.vectorgraphics); without it the file is kept as is.", EditorStyles.helpBox);
+            action = "Convert to SVG (1 credit)";
+        }
 
         GUILayout.Space(10);
 
@@ -3442,6 +3498,11 @@ public class LudoAIPlugin : EditorWindow
             {
                 statusMessage = "Making the normal map...";
                 EditorCoroutineUtility.StartCoroutineOwnerless(CreateNormalMap());
+            }
+            else if (editMode == "svg")
+            {
+                statusMessage = "Converting to SVG...";
+                EditorCoroutineUtility.StartCoroutineOwnerless(ConvertToSvg());
             }
             else
             {
@@ -3462,6 +3523,25 @@ public class LudoAIPlugin : EditorWindow
 
     private void DrawEditResults()
     {
+        if (currentSvg != null && !string.IsNullOrEmpty(currentSvg.SvgUrl))
+        {
+            GUILayout.Label("SVG:", EditorStyles.boldLabel);
+            GUILayout.BeginVertical("box");
+            GUILayout.BeginHorizontal();
+            Texture2D svgPreview = RemoteTexture(currentSvg.Url);
+            if (svgPreview != null) GUILayout.Label(svgPreview, GUILayout.Width(100), GUILayout.Height(100));
+            GUILayout.BeginVertical();
+            if (currentSvg.Width > 0) GUILayout.Label($"Size: {currentSvg.Width}x{currentSvg.Height}", EditorStyles.miniLabel);
+            if (GUILayout.Button("Save SVG", GUILayout.Height(25)))
+            {
+                EditorCoroutineUtility.StartCoroutineOwnerless(DownloadAndSaveFile(currentSvg.SvgUrl, "Save SVG", $"Vector_{DateTime.Now:yyyyMMdd_HHmmss}", "svg", "SVG"));
+            }
+            GUILayout.EndVertical();
+            GUILayout.EndHorizontal();
+            GUILayout.Label("The preview is a small raster of the SVG; the saved file is the vector.", EditorStyles.miniLabel);
+            GUILayout.EndVertical();
+        }
+
         if (currentNormalMap != null && !string.IsNullOrEmpty(currentNormalMap.NormalMapUrl))
         {
             GUILayout.Label("Normal Map:", EditorStyles.boldLabel);
@@ -3586,6 +3666,43 @@ public class LudoAIPlugin : EditorWindow
             statusMessage = $"Error reading the edited images: {e.Message}";
             Debug.LogError($"[LudoAIPlugin] {statusMessage}");
             EditorUtility.DisplayDialog("Edit Image Error", statusMessage, "OK");
+        }
+        isProcessing = false;
+    }
+
+    private IEnumerator ConvertToSvg()
+    {
+        var payload = new Dictionary<string, object> { ["image"] = editImageInput };
+        var job = new EditorHttpResult();
+        yield return RunApiJob("/assets/image/svg", payload, "Converting to SVG", job);
+
+        if (!job.Success)
+        {
+            // An image the converter can't handle is a 400 that says why; nothing is charged.
+            statusMessage = FormatEditorHttpError("converting to SVG", job);
+            Debug.LogError($"[LudoAIPlugin] {statusMessage}");
+            EditorUtility.DisplayDialog("Convert to SVG Error", statusMessage, "OK");
+            isProcessing = false;
+            yield break;
+        }
+        try
+        {
+            var svg = JsonConvert.DeserializeObject<SvgResult>(job.Body);
+            if (svg != null && !string.IsNullOrEmpty(svg.SvgUrl))
+            {
+                currentSvg = svg;
+                statusMessage = "SVG ready. Save it into the project.";
+            }
+            else
+            {
+                statusMessage = "The conversion came back with no SVG.";
+                EditorUtility.DisplayDialog("Convert to SVG Error", statusMessage, "OK");
+            }
+        }
+        catch (Exception e)
+        {
+            statusMessage = $"Error reading the SVG: {e.Message}";
+            EditorUtility.DisplayDialog("Convert to SVG Error", statusMessage, "OK");
         }
         isProcessing = false;
     }
@@ -3922,6 +4039,8 @@ public class LudoAIPlugin : EditorWindow
             currentSpriteTab = SpriteTabState.Image;
         if (GUILayout.Toggle(currentSpriteTab == SpriteTabState.ImageToSpritesheet, "Animate Sprite", EditorStyles.toolbarButton))
             currentSpriteTab = SpriteTabState.ImageToSpritesheet;
+        if (GUILayout.Toggle(currentSpriteTab == SpriteTabState.EditSpritesheet, "Edit Spritesheet", EditorStyles.toolbarButton))
+            currentSpriteTab = SpriteTabState.EditSpritesheet;
         if (GUILayout.Toggle(currentSpriteTab == SpriteTabState.Upscale, "Upscale Image", EditorStyles.toolbarButton))
             currentSpriteTab = SpriteTabState.Upscale;
         if (GUILayout.Toggle(currentSpriteTab == SpriteTabState.Edit, "Edit Image", EditorStyles.toolbarButton))
@@ -3939,6 +4058,9 @@ public class LudoAIPlugin : EditorWindow
                 break;
             case SpriteTabState.ImageToSpritesheet:
                 DrawImageToSpritesheetUI();
+                break;
+            case SpriteTabState.EditSpritesheet:
+                DrawEditSpritesheetUI();
                 break;
             case SpriteTabState.Upscale:
                 DrawUpscaleImageUI();
@@ -4461,6 +4583,281 @@ public class LudoAIPlugin : EditorWindow
         }
     }
 
+    // ============================
+    // ===== EDIT SPRITESHEET =====
+    // ============================
+
+    private void UseForSpritesheetEdit(string url, float sourceDuration = 0f)
+    {
+        editSheetUrl = url ?? "";
+        editSheetSourceDuration = sourceDuration;
+        currentEditedSheet = null;
+        currentSpriteTab = SpriteTabState.EditSpritesheet;
+        statusMessage = "Spritesheet ready to edit.";
+    }
+
+    private static int KeepOnOffPopup(string label, int value, string[] labels)
+    {
+        return EditorGUILayout.Popup(label, Math.Max(0, Math.Min(2, value)), labels);
+    }
+
+    private string EditSheetCostLabel()
+    {
+        if (editSheetMode != "prompt") return "1 credit per second of the source's video";
+        if (editSheetModel == "griffin-hd") return "10 credits";
+        float rate = editSheetModel == "ignis" ? 1.5f : 3f;
+        if (editSheetDuration <= 0f) return $"{rate.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)} credits/s for the source's length";
+        return FormatCredits((float)(Math.Floor(rate * editSheetDuration * 10.0 + 0.5) / 10.0));
+    }
+
+    private void DrawEditSpritesheetUI()
+    {
+        editSheetScrollPosition = GUILayout.BeginScrollView(editSheetScrollPosition);
+
+        GUILayout.Label("Edit Spritesheet", EditorStyles.boldLabel);
+        GUILayout.Label("Edit a spritesheet you generated in the last 7 days (Animate Sprite, or an earlier edit). Edit the original rather than an edit's result: apart from Fix Loop every edit re-renders the whole animation, so colours and detail drift with each pass. If an edit did not work, retry from the original.", EditorStyles.helpBox);
+        GUILayout.Space(5);
+
+        GUILayout.Label("Spritesheet URL:");
+        string pastedSheet = EditorGUILayout.TextField(editSheetUrl);
+        if (pastedSheet != editSheetUrl)
+        {
+            editSheetUrl = pastedSheet;
+            editSheetSourceDuration = 0f; // a pasted sheet's length is not known here
+        }
+        if (currentSpritesheet != null && !string.IsNullOrEmpty(currentSpritesheet.SpriteSheetB64) && currentSpritesheet.SpriteSheetB64 != editSheetUrl)
+        {
+            if (GUILayout.Button("Use the Animate Sprite Result", GUILayout.Height(22)))
+            {
+                UseForSpritesheetEdit(currentSpritesheet.SpriteSheetB64, currentSpritesheet.Duration);
+            }
+        }
+
+        GUILayout.Space(10);
+
+        int modeIndex = Array.IndexOf(editSheetModeOptions, editSheetMode);
+        if (modeIndex < 0) modeIndex = 0;
+        modeIndex = EditorGUILayout.Popup("Edit:", modeIndex, editSheetModeLabels);
+        editSheetMode = editSheetModeOptions[modeIndex];
+        GUILayout.Label(editSheetModeHints[modeIndex], EditorStyles.helpBox);
+
+        bool takesPrompt = editSheetMode == "prompt" || editSheetMode == "outpaint";
+        bool ready = !isProcessing && !string.IsNullOrWhiteSpace(editSheetUrl);
+        if (takesPrompt)
+        {
+            GUILayout.Label(editSheetMode == "prompt" ? "Change:" : "Change (optional):");
+            editSheetPrompt = EditorGUILayout.TextArea(editSheetPrompt, GUILayout.Height(45));
+            if (editSheetMode == "prompt") ready &= !string.IsNullOrWhiteSpace(editSheetPrompt);
+
+            GUILayout.Label($"Reference Images (optional, up to {EditSheetMaxImages}; two, at most three, work best):");
+            int remove = -1;
+            bool canAddImage = editSheetImages.Count < EditSheetMaxImages; // fixed for this event's layout
+            for (int i = 0; i < editSheetImages.Count; i++)
+            {
+                GUILayout.BeginHorizontal();
+                string shown = editSheetImages[i].StartsWith("data:") ? "(image from the project)" : editSheetImages[i];
+                GUILayout.Label($"{i + 1}. {shown}", EditorStyles.miniLabel);
+                if (GUILayout.Button("Remove", GUILayout.Width(70))) remove = i;
+                GUILayout.EndHorizontal();
+            }
+            if (remove >= 0) editSheetImages.RemoveAt(remove);
+            if (canAddImage)
+            {
+                GUILayout.BeginHorizontal();
+                editSheetImageInput = EditorGUILayout.TextField(editSheetImageInput);
+                GUI.enabled = !string.IsNullOrWhiteSpace(editSheetImageInput);
+                if (GUILayout.Button("Add", GUILayout.Width(50)))
+                {
+                    editSheetImages.Add(editSheetImageInput.Trim());
+                    editSheetImageInput = "";
+                }
+                GUI.enabled = true;
+                if (GUILayout.Button("Select from Project", GUILayout.Width(140)))
+                {
+                    string path = EditorUtility.OpenFilePanel("Select Reference Image", "Assets", "png,jpg,jpeg,webp");
+                    if (!string.IsNullOrEmpty(path))
+                    {
+                        int w, h;
+                        string dataUri = LoadImageFileUnchangedAsDataUri(path, out w, out h);
+                        if (!string.IsNullOrEmpty(dataUri)) editSheetImages.Add(dataUri);
+                    }
+                }
+                GUILayout.EndHorizontal();
+            }
+        }
+
+        GUILayout.Space(5);
+
+        if (editSheetMode == "prompt")
+        {
+            int modelIndex = Array.IndexOf(editSheetModelOptions, editSheetModel);
+            if (modelIndex < 0) modelIndex = 0;
+            modelIndex = EditorGUILayout.Popup("Model:", modelIndex, editSheetModelLabels);
+            editSheetModel = editSheetModelOptions[modelIndex];
+            GUILayout.Label(editSheetModelHints[modelIndex], EditorStyles.miniLabel);
+
+            // Duration: one of the model's own, or the source's when the model takes that
+            // length. The server sends a left-out duration on unchecked, so "keep" is only
+            // offered when it is known to fit (Ignis takes every length a sheet can have).
+            float[] durations = spritesheetModelDurations[editSheetModel];
+            bool keepFits = editSheetSourceDuration > 0f
+                ? Array.Exists(durations, d => Math.Abs(d - editSheetSourceDuration) < 0.01f)
+                : editSheetModel == "ignis";
+            var durationLabels = new List<string>();
+            if (keepFits) durationLabels.Add("Keep the source's");
+            foreach (var d in durations) durationLabels.Add(d.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "s");
+            int offset = keepFits ? 1 : 0;
+            int durationIndex = Array.IndexOf(durations, editSheetDuration) + offset;
+            if (durationIndex < 0) durationIndex = 0; // keep, or the model's first length
+            durationIndex = EditorGUILayout.Popup("Duration:", durationIndex, durationLabels.ToArray());
+            editSheetDuration = keepFits && durationIndex == 0 ? 0f : durations[durationIndex - offset];
+        }
+        else if (editSheetMode == "improve")
+        {
+            GUILayout.Label("Only for a sheet generated with Hydra (not one improved, loop-fixed or outpainted after an improve); it runs on Hydra.", EditorStyles.miniLabel);
+        }
+
+        GUILayout.Space(5);
+
+        var frameLabels = new List<string> { "Keep the source's" };
+        foreach (var f in frameOptions) frameLabels.Add(f.ToString());
+        int frameIndex = Array.IndexOf(frameOptions, editSheetFrames) + 1;
+        frameIndex = EditorGUILayout.Popup("Frames:", frameIndex, frameLabels.ToArray());
+        editSheetFrames = frameIndex == 0 ? 0 : frameOptions[frameIndex - 1];
+
+        var sizeLabels = new List<string> { "Keep the source's" };
+        sizeLabels.AddRange(transferFrameSizeLabels);
+        int sizeIndex = Array.IndexOf(transferFrameSizeOptions, editSheetFrameSize) + 1;
+        sizeIndex = EditorGUILayout.Popup("Frame Size:", sizeIndex, sizeLabels.ToArray());
+        editSheetFrameSize = sizeIndex == 0 ? int.MinValue : transferFrameSizeOptions[sizeIndex - 1];
+
+        editSheetCrop = KeepOnOffPopup("Crop to Content:", editSheetCrop, keepOnOffLabels);
+        editSheetLoop = EditorGUILayout.Toggle("Loop Animation", editSheetLoop);
+        editSheetPixelGrid = KeepOnOffPopup("Use Pixel Grid:", editSheetPixelGrid, keepOnOffLabels);
+
+        var snapOptions = new List<string> { "keep" };
+        snapOptions.AddRange(snapColorsOptions);
+        var snapLabels = new List<string> { "Keep the source's" };
+        snapLabels.AddRange(snapColorsLabels);
+        int snapIndex = Math.Max(0, snapOptions.IndexOf(editSheetSnapColors));
+        snapIndex = EditorGUILayout.Popup("Snap Colors (pixel art):", snapIndex, snapLabels.ToArray());
+        editSheetSnapColors = snapOptions[snapIndex];
+
+        editSheetGif = EditorGUILayout.Toggle("Also create a GIF", editSheetGif);
+        editSheetSaveNormals = EditorGUILayout.Toggle("Normal Map", editSheetSaveNormals);
+        if (editSheetSaveNormals) GUILayout.Label(NormalMapHint("0.5 credits on top of the edit."), EditorStyles.helpBox);
+
+        GUILayout.Space(10);
+
+        GUI.enabled = ready;
+        if (GUILayout.Button($"Edit Spritesheet ({EditSheetCostLabel()})", GUILayout.Height(30)))
+        {
+            isProcessing = true;
+            statusMessage = "Editing spritesheet...";
+            EditorCoroutineUtility.StartCoroutineOwnerless(EditSpritesheet());
+        }
+        GUI.enabled = true;
+
+        GUILayout.Space(10);
+        GUILayout.Label($"Status: {statusMessage}");
+        GUILayout.Space(10);
+
+        if (currentEditedSheet != null)
+        {
+            GUILayout.Label("Edited Spritesheet:", EditorStyles.boldLabel);
+            GUILayout.BeginVertical("box");
+            Texture2D preview = RemoteTexture(currentEditedSheet.SpriteSheetB64);
+            if (preview != null) GUILayout.Label(preview, GUILayout.Width(400), GUILayout.Height(200));
+            GUILayout.Label($"Frames: {currentEditedSheet.NumFrames}");
+            if (!string.IsNullOrEmpty(currentEditedSheet.NormalMapUrl)) GUILayout.Label("With normal map (saved next to the spritesheet)");
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Save Spritesheet", GUILayout.Height(30)))
+            {
+                SaveSpritesheetToFile(currentEditedSheet);
+            }
+            if (!string.IsNullOrEmpty(currentEditedSheet.GifB64) && GUILayout.Button("Save GIF Preview", GUILayout.Height(30)))
+            {
+                SaveGifToFile(currentEditedSheet);
+            }
+            if (!string.IsNullOrEmpty(currentEditedSheet.AudioUrl) && GUILayout.Button("Save Sound Effect", GUILayout.Height(30)))
+            {
+                SaveGeneratedAudioToFile(new GeneratedAudio { Url = currentEditedSheet.AudioUrl }, "SpriteSound");
+            }
+            GUILayout.EndHorizontal();
+            GUILayout.EndVertical();
+        }
+
+        GUILayout.EndScrollView();
+    }
+
+    private IEnumerator EditSpritesheet()
+    {
+        bool takesPrompt = editSheetMode == "prompt" || editSheetMode == "outpaint";
+        var payload = new Dictionary<string, object>
+        {
+            ["spritesheet_url"] = editSheetUrl.Trim(),
+            ["edit_mode"] = editSheetMode,
+            ["loop"] = editSheetLoop
+        };
+        if (takesPrompt && !string.IsNullOrWhiteSpace(editSheetPrompt)) payload["prompt"] = editSheetPrompt.Trim();
+        if (takesPrompt && editSheetImages.Count > 0) payload["images"] = new List<string>(editSheetImages);
+        // The model and duration only matter to a prompt edit; the fixes run their own pipeline.
+        if (editSheetMode == "prompt")
+        {
+            payload["model"] = editSheetModel;
+            if (editSheetDuration > 0f) payload["duration"] = editSheetDuration;
+        }
+        if (editSheetFrames > 0) payload["frames"] = editSheetFrames;
+        if (editSheetFrameSize != int.MinValue) payload["frame_size"] = editSheetFrameSize;
+        if (editSheetCrop != 0) payload["crop"] = editSheetCrop == 1;
+        if (editSheetPixelGrid != 0) payload["use_pixel_grid"] = editSheetPixelGrid == 1;
+        if (editSheetSnapColors != "keep") payload["snap_colors"] = editSheetSnapColors;
+        if (editSheetGif) payload["gif"] = true;
+        if (editSheetSaveNormals) payload["save_normals"] = true;
+
+        var job = new EditorHttpResult();
+        yield return RunApiJob("/assets/sprite/edit", payload, "Editing spritesheet", job);
+
+        if (!job.Success)
+        {
+            statusMessage = FormatEditorHttpError("editing the spritesheet", job);
+            Debug.LogError($"[LudoAIPlugin] {statusMessage}");
+            EditorUtility.DisplayDialog("Edit Spritesheet Error", statusMessage, "OK");
+            isProcessing = false;
+            yield break;
+        }
+        try
+        {
+            var edited = JsonConvert.DeserializeObject<AnimatedSpriteResponse>(job.Body);
+            if (edited != null && !string.IsNullOrEmpty(edited.SpritesheetUrl))
+            {
+                currentEditedSheet = new GeneratedSpritesheet
+                {
+                    SpriteSheetB64 = edited.SpritesheetUrl,
+                    Video = new VideoInfo { Url = edited.VideoUrl },
+                    GifB64 = edited.GifUrl,
+                    AudioUrl = edited.AudioUrl,
+                    NormalMapUrl = edited.NormalMapUrl,
+                    NumFrames = edited.NumFrames,
+                    Loop = editSheetLoop,
+                    Duration = edited.Duration
+                };
+                statusMessage = "Spritesheet edited. The original is kept.";
+            }
+            else
+            {
+                statusMessage = "The edit came back with no spritesheet.";
+                EditorUtility.DisplayDialog("Edit Spritesheet Error", statusMessage, "OK");
+            }
+        }
+        catch (Exception e)
+        {
+            statusMessage = $"Error reading the edited spritesheet: {e.Message}";
+            EditorUtility.DisplayDialog("Edit Spritesheet Error", statusMessage, "OK");
+        }
+        isProcessing = false;
+    }
+
     private void DrawImageToSpritesheetUI()
     {
         spritesheetScrollPosition = GUILayout.BeginScrollView(spritesheetScrollPosition);
@@ -4708,6 +5105,10 @@ public class LudoAIPlugin : EditorWindow
                 SaveGeneratedAudioToFile(new GeneratedAudio { Url = currentSpritesheet.AudioUrl }, "SpriteSound");
             }
             GUILayout.EndHorizontal();
+            if (GUILayout.Button("Edit This Spritesheet (prompt, outpaint, fix loop, improve)", GUILayout.Height(24)))
+            {
+                UseForSpritesheetEdit(currentSpritesheet.SpriteSheetB64, currentSpritesheet.Duration);
+            }
 
             GUILayout.EndVertical();
         }
@@ -4725,6 +5126,8 @@ public class LudoAIPlugin : EditorWindow
             currentAudioTab = AudioTabState.SoundEffect;
         if (GUILayout.Toggle(currentAudioTab == AudioTabState.Music, "Music", EditorStyles.toolbarButton))
             currentAudioTab = AudioTabState.Music;
+        if (GUILayout.Toggle(currentAudioTab == AudioTabState.Ambiance, "Ambiance", EditorStyles.toolbarButton))
+            currentAudioTab = AudioTabState.Ambiance;
         if (GUILayout.Toggle(currentAudioTab == AudioTabState.Voice, "Voice", EditorStyles.toolbarButton))
             currentAudioTab = AudioTabState.Voice;
         if (GUILayout.Toggle(currentAudioTab == AudioTabState.Speech, "Speech (Clone)", EditorStyles.toolbarButton))
@@ -4744,6 +5147,9 @@ public class LudoAIPlugin : EditorWindow
                 break;
             case AudioTabState.Music:
                 DrawMusicUI();
+                break;
+            case AudioTabState.Ambiance:
+                DrawAmbianceUI();
                 break;
             case AudioTabState.Voice:
                 DrawVoiceUI();
@@ -4812,6 +5218,78 @@ public class LudoAIPlugin : EditorWindow
             }
             GUILayout.EndVertical();
         }
+    }
+
+    private void DrawAmbianceUI()
+    {
+        GUILayout.Label("Generate Ambiance", EditorStyles.boldLabel);
+        GUILayout.Label("A continuous background soundscape that loops (\"windy forest at dusk\", \"busy tavern interior\"). For short discrete sounds use Sound Effect; for a musical piece, Music.", EditorStyles.helpBox);
+        GUILayout.Space(5);
+
+        GUILayout.Label("Description:");
+        ambianceDescription = EditorGUILayout.TextArea(ambianceDescription, GUILayout.Height(60));
+
+        GUILayout.Space(10);
+
+        GUILayout.Label($"Duration (seconds, 0 = auto): {ambianceDuration:F1}");
+        ambianceDuration = EditorGUILayout.Slider(ambianceDuration, 0f, AmbianceMaxSeconds);
+        GUILayout.Label(ambianceDuration > 0f
+            ? $"0.2 credits per second generated, at least 1 credit: up to {FormatCredits(AudioCredits(ambianceDuration * SoundEffectCreditsPerSecond, 1f))}."
+            : $"0.2 credits per second generated, at least 1 credit. Auto holds {FormatCredits(AudioCredits(AmbianceMaxSeconds * SoundEffectCreditsPerSecond, 1f))} and is billed on the length it makes.", EditorStyles.miniLabel);
+
+        GUILayout.Space(10);
+
+        ambianceAugment = EditorGUILayout.Toggle("Augment Prompt", ambianceAugment);
+        ambianceLoop = EditorGUILayout.Toggle("Loop", ambianceLoop);
+
+        GUILayout.Space(10);
+
+        GUI.enabled = !isProcessing && !string.IsNullOrWhiteSpace(ambianceDescription);
+        if (GUILayout.Button("Generate Ambiance", GUILayout.Height(30)))
+        {
+            isProcessing = true;
+            statusMessage = "Generating ambiance...";
+            EditorCoroutineUtility.StartCoroutineOwnerless(CreateAmbiance());
+        }
+        GUI.enabled = true;
+
+        GUILayout.Space(10);
+        GUILayout.Label($"Status: {statusMessage}");
+        GUILayout.Space(10);
+
+        if (currentAmbiance != null)
+        {
+            GUILayout.Label("Generated Ambiance:", EditorStyles.boldLabel);
+            GUILayout.BeginVertical("box");
+            GUILayout.Label($"URL: {currentAmbiance.Url}");
+            if (GUILayout.Button("Save Ambiance", GUILayout.Height(30)))
+            {
+                SaveGeneratedAudioToFile(currentAmbiance, "Ambiance");
+            }
+            if (GUILayout.Button("Use as Sample (Remix, Extend, Same Style)", GUILayout.Height(24)))
+            {
+                UseAsSample(currentAmbiance.Url);
+            }
+            GUILayout.EndVertical();
+        }
+    }
+
+    private IEnumerator CreateAmbiance()
+    {
+        if (!ValidateRequired(ambianceDescription, "Ambiance description") ||
+            !ValidateRange(ambianceDuration, 0, AmbianceMaxSeconds, "Ambiance duration"))
+        {
+            isProcessing = false;
+            yield break;
+        }
+        var requestData = new Dictionary<string, object>
+        {
+            ["description"] = ambianceDescription.Trim(),
+            ["duration"] = ambianceDuration,
+            ["loop"] = ambianceLoop,
+            ["augment_prompt"] = ambianceAugment
+        };
+        yield return GenerateAudio("/audio/ambiance", requestData, "ambiance", "Ambiance", audio => currentAmbiance = audio);
     }
 
     private void DrawMusicUI()
@@ -7422,6 +7900,23 @@ public class LudoAIPlugin : EditorWindow
         [JsonProperty("tiles")]
         public JArray Tiles { get; set; }
     }
+    // POST /assets/image/svg
+    public class SvgResult
+    {
+        [JsonProperty("svg_url")]
+        public string SvgUrl { get; set; }
+
+        // A WebP preview of the SVG, at most 512px on its longest side.
+        [JsonProperty("url")]
+        public string Url { get; set; }
+
+        [JsonProperty("width")]
+        public int Width { get; set; }
+
+        [JsonProperty("height")]
+        public int Height { get; set; }
+    }
+
     [Serializable]
     public class AnimatedSpriteResponse
     {

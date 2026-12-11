@@ -68,6 +68,7 @@ public class FakeLudoApi : IDisposable
         "/assets/image/edit", "/assets/image/normal-map", "/assets/3d-model/image",
         "/assets/3d-model/export", "/assets/tile", "/assets/tileset", "/assets/tileset/edit",
         "/audio/transform", "/audio/extend", "/audio/same-style",
+        "/audio/ambiance", "/assets/image/svg", "/assets/sprite/edit",
     };
 
     // Free synchronous POSTs: validated like the rest, answered at once, never a job.
@@ -420,6 +421,14 @@ public class FakeLudoApi : IDisposable
             case "/audio/extend":
                 if ((string)body["sample_type"] == "speech") return (400, "Error: a voice cannot be extended");
                 return null;
+            case "/assets/sprite/edit":
+                // editSpritesheet's prepare: only the caller's own recent sheet; prompt per mode.
+                if (!((string)body["spritesheet_url"] ?? "").EndsWith("-sheet.webp")) return (400, "Error: spritesheet not found in your generations");
+                string editMode = (string)body["edit_mode"] ?? "prompt";
+                if (editMode == "prompt" && string.IsNullOrWhiteSpace((string)body["prompt"])) return (400, "'prompt' is required when edit_mode is 'prompt'");
+                if (editMode is "fix_loop" or "improve" && has("prompt")) return (400, $"'prompt' is not accepted when edit_mode is '{editMode}'");
+                if (has("duration") && (string)body["model"] == "griffin-hd" && body["duration"]!.GetValue<double>() != 5) return (400, "Invalid duration for model 'griffin-hd'");
+                return null;
             default:
                 return null;
         }
@@ -643,8 +652,11 @@ public class FakeLudoApi : IDisposable
                 if (b["animation_id"] != null) retargeted["animation_id"] = (string)b["animation_id"];
                 if (b["mirror"] != null && (bool)b["mirror"]) retargeted["mirror"] = true;
                 return new JsonObject { ["animations"] = new JsonArray(retargeted) };
+            case "/assets/image/svg":
+                return new JsonObject { ["svg_url"] = F($"{job.Id}-vector.svg"), ["url"] = F($"{job.Id}-vector-preview.webp"), ["width"] = 512, ["height"] = 512 };
             case "/assets/sprite/animate":
             case "/assets/sprite/transfer-motion":
+            case "/assets/sprite/edit":
                 var s = new JsonObject
                 {
                     ["spritesheet_url"] = F($"{job.Id}-sheet.webp"),
@@ -775,6 +787,9 @@ public class FakeLudoApi : IDisposable
             case ".stl":
                 ms.Write("solid model"u8); ms.Write(new byte[16]);
                 break;
+            case ".svg":
+                ms.Write("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"512\" height=\"512\"><rect width=\"8\" height=\"8\"/></svg>"u8);
+                break;
             default:
                 ms.Write(UnityEngine.FakeImage.Png(64, 64));
                 break;
@@ -794,7 +809,7 @@ public class FakeLudoApi : IDisposable
         ctx.Response.StatusCode = 200;
         ctx.Response.ContentType = Path.GetExtension(name) switch
         {
-            ".webp" => "image/webp", ".mp3" => "audio/mpeg", ".glb" => "model/gltf-binary", ".mp4" => "video/mp4", ".gif" => "image/gif", ".zip" => "application/zip", ".stl" => "model/stl", _ => "image/png",
+            ".webp" => "image/webp", ".mp3" => "audio/mpeg", ".glb" => "model/gltf-binary", ".mp4" => "video/mp4", ".gif" => "image/gif", ".zip" => "application/zip", ".stl" => "model/stl", ".svg" => "image/svg+xml", _ => "image/png",
         };
         ctx.Response.ContentLength64 = bytes.Length;
         await ctx.Response.OutputStream.WriteAsync(bytes);

@@ -7,6 +7,12 @@
 
 ---
 
+## What's New in 1.0.10
+
+- **Edit Spritesheet** (a new **Sprites & Images** subtab): change a spritesheet you generated in the last 7 days. **Edit with a Prompt** re-prompts the animation with Hydra, Griffin or Ignis (optionally with up to 5 reference images); **Outpaint** extends the frame beyond its borders; **Fix Loop** regenerates only the seam of a loop that jumps; **Improve** re-renders a Hydra sheet with finer detail. Frames, frame size, crop, pixel grid and snap colors keep the source's settings unless you set them. **Edit This Spritesheet** on an Animate Sprite result opens it there.
+- **Ambiance** (a new **Audio** subtab): a continuous background soundscape that loops ("windy forest at dusk", "busy tavern interior"), up to 20 seconds, 0.2 credits per second (at least 1).
+- **Edit Image: Convert to SVG** (1 credit): the same picture as vector shapes, at the image's own size, for UI elements, icons and flat illustrations. **Save SVG** writes the `.svg`; Unity imports it with the Vector Graphics package.
+
 ## What's New in 1.0.9
 
 - **Tileset** (a new **Sprites & Images** subtab): a 16-tile set for a 2D map, every arrangement the map needs so edges and corners fall into place, on a square, 2:1 isometric or true isometric grid. Make a seamless base tile for each terrain, or for a line such as a road or fence (0.5 credits each), build a **Terrain** set (A blending into B) or a **Lines** set (a line over a ground) from them (1 credit), and change the whole set with one sentence ("cover the ground in snow", 1 credit). **Save Tileset** writes the atlas as PNG, its optional normal map, and `<name>.tiles.json`: each tile's row and column with its corner terrains or line sides, for your autotile or Rule Tile setup.
@@ -115,7 +121,7 @@ The **Ludo AI Plugin** is a Unity Editor extension that integrates AI-powered as
 - 10 perspective options (Top-Down, Isometric, Side-Scroll, High Angle, etc.)
 - Multiple aspect ratios (1:1, 16:9, 9:16, etc.)
 - Batch generation (1-8 images at once)
-- Edit an image with a description, or only a masked area (Edit with Mask, Erase with Mask); Convert to Pixel Art (free); Generate Normal Map for an existing image (free)
+- Edit an image with a description, or only a masked area (Edit with Mask, Erase with Mask); Convert to Pixel Art (free); Generate Normal Map for an existing image (free); Convert to SVG
 - Tilesets for 2D maps: seamless base tiles, 16-tile terrain or lines sets (square, 2:1 isometric, true isometric), whole-set edits, saved with their tile layout
 
 ### Sprite Animation
@@ -124,6 +130,7 @@ The **Ludo AI Plugin** is a Unity Editor extension that integrates AI-powered as
 - Control frame count (4-64 frames)
 - Frame sizes from 32x32 to 384x384, Max, AI upscale (1.5x) or matching the input frame
 - Export as spritesheet (PNG), GIF, and the sound effect (Hydra)
+- Edit a generated spritesheet: re-prompt it, outpaint, fix its loop, or improve a Hydra sheet
 
 ### 3D Model Generation
 - Convert 2D images to 3D models (Prop, Hero or Low Poly), optionally with a back view of the subject
@@ -137,6 +144,7 @@ The **Ludo AI Plugin** is a Unity Editor extension that integrates AI-powered as
 ### Audio Generation
 - **Sound Effects**: up to 20 seconds
 - **Music**: up to 5 minutes, with optional lyrics
+- **Ambiance**: looping background soundscapes, up to 20 seconds
 - **From a Sample**: remix, extend, or make a new piece in the style of audio you have
 - **Voice**: AI-generated voices (human/non-human)
 - **Speech (Clone)**: Clone voices from samples
@@ -148,7 +156,7 @@ The **Ludo AI Plugin** is a Unity Editor extension that integrates AI-powered as
 
 ### Step 1: Install the Plugin
 
-1. Download **`LudoAI_Plugin_1.0.9.unitypackage`** from the [latest release](https://github.com/Ludo-AI/ludo-unity-plugin/releases/latest)
+1. Download **`LudoAI_Plugin_1.0.10.unitypackage`** from the [latest release](https://github.com/Ludo-AI/ludo-unity-plugin/releases/latest)
 2. In Unity: **Assets** → **Import Package** → **Custom Package...**, pick the file, and click **Import** (or double-click the file with your project open)
 3. Everything lands in `Assets/LudoAIPlugin/`, dependencies included (Editor Coroutines, Newtonsoft.Json, WebP decoder)
 
@@ -293,6 +301,17 @@ After saving:
 4. Click **Sprite Editor** and use **Slice** → **Grid By Cell Count**
 5. Apply changes and use in Animator
 
+### Edit Spritesheet
+
+Change a spritesheet you generated in the last 7 days. Click **Edit This Spritesheet** under an Animate Sprite result, or open the **Edit Spritesheet** subtab and paste the sheet's URL (a spritesheet from elsewhere is refused). Pick the **Edit**:
+
+- **Edit with a Prompt**: one short change per edit ("make the sword glow", under about 50 words), with up to 5 optional **Reference Images** (two, at most three, work best). **Model**: Hydra (3 credits/s, best motion and prompt adherence), Griffin (10 credits, 5 s, highest fidelity) or Ignis (1.5 credits/s, keeps the original motion: for appearance edits). **Duration** keeps the source's length unless you pick one
+- **Outpaint**: extends the frame beyond its borders, for a sprite cut off at the edge; Ludo picks the extra margin. A prompt is optional
+- **Fix Loop**: regenerates only the seam of a loop that jumps; the other frames look the same. No prompt
+- **Improve**: re-renders the animation with finer detail (the pass Hydra+ runs). Only a sheet generated with Hydra, and not one improved already. No prompt
+
+Outpaint, Fix Loop and Improve cost 1 credit per second of the source's video. **Frames**, **Frame Size**, **Crop to Content**, **Use Pixel Grid** and **Snap Colors** keep the source's settings unless you change them; **GIF** and **Normal Map** (0.5 credits) are optional. Edit the original rather than an edit's result: apart from Fix Loop every edit re-renders the whole animation, so colours and detail drift with each pass. **Save Spritesheet** saves the result; the original is kept.
+
 ### Upscale Image
 
 The same picture at a higher resolution: up to 4x, to at most about 3.1 megapixels (0.5 credits).
@@ -309,6 +328,7 @@ Ludo's image edit modes, on one image. Click **Edit** on a generated image, or o
 - **Edit with Mask** (1 credit per result): only the white part of the mask changes, filled from your description
 - **Erase with Mask** (1 credit per result): what is under the white part of the mask is removed. No description
 - **Convert to Pixel Art** (free): turns any image, broken AI pixel art included, into pixel art at about its own size. Set the **Pixel Size** (one art pixel, in the image's pixels; larger is coarser) or **Detect Pixel Size** for an image already on a pixel grid, and **Keep All Colors** or a number of **Colors** (2-256). **Save Pixel Art** saves a PNG; the result lists its size in art pixels (columns x rows). Limited to 20 conversions per 5 minutes
+- **Convert to SVG** (1 credit): the same picture as vector shapes, at the image's own size. It works best on clean graphic styles such as UI elements, icons and flat illustrations; an image the converter can't handle is refused with the reason, and nothing is charged. **Save SVG** writes the `.svg` (the preview shown is a small raster of it). Unity imports SVG files with the **Vector Graphics** package (`com.unity.vectorgraphics`)
 - **Generate Normal Map** (free): the normal map of an existing image, for 2D lighting, the same size and transparency (one normal per art pixel for pixel art; a seamless tile's map tiles too). **Save Normal Map** saves it as `<name>_normal.png`; **Save Image and Normal Map** saves both side by side. Set its Texture Type to Normal map in Unity. For new images and spritesheets, turn on **Normal Map** when you generate them instead. Limited to 20 maps per 5 minutes
 
 A **mask** is a black-and-white image exactly the same size as the image: white marks the part to change, black the part to keep. Paint it in any image editor and pick it with **Select Mask** (it is sent as a PNG); the plugin has no mask painter. When both sizes are known, a mask of another size is refused before anything is sent.
@@ -523,6 +543,19 @@ Generate AI-powered audio assets for your game.
 - Specify genre: "8-bit chiptune", "orchestral epic"
 - Include mood: "relaxing", "intense", "mysterious"
 - Mention instruments: "piano and strings"
+
+### Ambiance
+
+**Perfect for**: Continuous background atmosphere: forests, caves, taverns, city streets, rain
+
+**Workflow:**
+
+1. Describe the soundscape (e.g., "windy forest at dusk", "busy tavern interior")
+2. Set the duration: 0 for auto, or up to 20 seconds. 0.2 credits per second generated, at least 1 credit
+3. **Loop** (on by default) makes it loop seamlessly
+4. Click **Generate Ambiance**, then **Save Ambiance**, or **Use as Sample** to remix or extend it
+
+Use Sound Effect for short discrete sounds and Music for musical pieces.
 
 ### Voice
 
@@ -892,10 +925,10 @@ The official documentation includes:
 
 The API provides programmatic access to all plugin features:
 
-- **Images & Animation**: Sprites, icons, UI assets, textures, spritesheet animations
+- **Images & Animation**: Sprites, icons, UI assets, textures, SVG conversion, spritesheet animations and edits
 - **Video & 3D**: Motion videos, 2D-to-3D model conversion, rigging, 3D animation, Directional Sprites, 3D export
 - **Tilesets**: base tiles, terrain and lines tilesets, tileset edits
-- **Audio**: Sound effects, music, voice generation, speech cloning, remix, extend, same style
+- **Audio**: Sound effects, music, ambiance, voice generation, speech cloning, remix, extend, same style
 
 ### Integration Use Cases
 
@@ -1137,6 +1170,8 @@ This ensures:
 | Speech Text | 1,000 characters |
 | Delivery note | 50 characters |
 | Sound Effect Duration | 0-20 seconds |
+| Ambiance Duration | 0-20 seconds |
+| Edit Spritesheet reference images | 5 |
 | Music / Extend / Same Style Duration | up to 300 seconds |
 | Batch Image Generation | 1-8 images |
 | 3D Model Face Count | 1,000-200,000 (Low Poly: up to 10,000) |
@@ -1215,7 +1250,7 @@ Each voice family supports its own subset of these.
 
 ## Version Information
 
-**Plugin Version**: 1.0.9  
+**Plugin Version**: 1.0.10  
 **Last Updated**: December 2026  
 **Unity Compatibility**: 2020.2+  
 **API Version**: Ludo AI API v1

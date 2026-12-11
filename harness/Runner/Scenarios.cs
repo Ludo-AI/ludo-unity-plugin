@@ -73,6 +73,7 @@ public static class Scenarios
         if (b.Length >= 4 && b[0] == 'O' && b[1] == 'g' && b[2] == 'g' && b[3] == 'S') return "ogg";
         if (b.Length >= 4 && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4) return "zip";
         if (b.Length >= 1 && b[0] == '{') return "json";
+        if (b.Length >= 4 && b[0] == '<' && (b[1] == 's' || b[1] == '?')) return "svg";
         if (b.Length >= 5 && b[0] == 's' && b[1] == 'o' && b[2] == 'l' && b[3] == 'i' && b[4] == 'd') return "stl";
         return "unknown";
     }
@@ -1431,9 +1432,9 @@ public static class Scenarios
         var p = c.NewPlugin();
         var screens = new (string tab, string field, string[] subs)[]
         {
-            ("Sprites", "currentSpriteTab", new[] { "Image", "ImageToSpritesheet", "Upscale", "Edit", "Tileset" }),
+            ("Sprites", "currentSpriteTab", new[] { "Image", "ImageToSpritesheet", "EditSpritesheet", "Upscale", "Edit", "Tileset" }),
             ("Models", "currentModelTab", new[] { "Create", "Rig", "Animate", "Directional", "Export" }),
-            ("Audio", "currentAudioTab", new[] { "SoundEffect", "Music", "Voice", "Speech", "SpeechPreset", "FromSample" }),
+            ("Audio", "currentAudioTab", new[] { "SoundEffect", "Music", "Ambiance", "Voice", "Speech", "SpeechPreset", "FromSample" }),
             ("Settings", null, new string[] { null }),
         };
         foreach (var (tab, field, subs) in screens)
@@ -1512,6 +1513,11 @@ public static class Scenarios
         ("sampleTypeOptions", "/audio/transform", "sample_type"),
         ("sampleTypeOptions", "/audio/extend", "sample_type"),
         ("sampleTypeOptions", "/audio/same-style", "sample_type"),
+        ("editSheetModeOptions", "/assets/sprite/edit", "edit_mode"),
+        ("editSheetModelOptions", "/assets/sprite/edit", "model"),
+        ("snapColorsOptions", "/assets/sprite/edit", "snap_colors"),
+        ("frameOptions", "/assets/sprite/edit", "frames"),
+        ("transferFrameSizeOptions", "/assets/sprite/edit", "frame_size"),
     };
 
     // UI-only values the plugin never sends (it leaves the field out).
@@ -1953,6 +1959,117 @@ public static class Scenarios
         c.CheckClean(p, "/assets/sprite/animate");
     }
 
+    static void ConvertToSvg(Ctx c)
+    {
+        var p = c.NewPlugin(new FakeLudoApi.Behavior { PollsUntilDone = 1, PollAfterMs = 1 });
+        Tab(p, "Sprites", "currentSpriteTab", "Edit");
+        p.Set("editImageInput", FakeFile(c, "icon.png"));
+        p.Set("editMode", "svg");
+        p.Click("Convert to SVG (1 credit)");
+        c.Require(p.RunUntilIdle(20), "svg never finished: " + p.Status);
+        var body = LastBody(c, "/assets/image/svg");
+        c.Check((string)body?["image"] == FakeFile(c, "icon.png") && body?.Count <= 2, $"svg body: image (and request_id) only ({body})");
+        c.Require(p.Get("currentSvg") != null, "no SVG result");
+        c.Check(PluginDriver.Count(p.Get("editResults")) == 0, "an SVG showed up as an edited image");
+        ClickSave(c, p, "Save SVG", "svg");
+        c.CheckClean(p, "/assets/image/svg");
+
+        // a 400 from the converter is shown, nothing kept
+        var q = c.NewPlugin(new FakeLudoApi.Behavior { SubmitStatus = 400, SubmitMessage = "The image could not be converted: too many colours" });
+        Tab(q, "Sprites", "currentSpriteTab", "Edit");
+        q.Set("editImageInput", FakeFile(c, "photo.png"));
+        q.Set("editMode", "svg");
+        q.Click("Convert to SVG (1 credit)");
+        c.Require(q.RunUntilIdle(20), "stuck after a 400");
+        c.Check(q.ErrorDialogs.Any(d => d.Message.Contains("could not be converted")), $"400 not shown; dialogs: {string.Join(" / ", q.Dialogs)}");
+        c.Check(q.Get("currentSvg") == null, "a failed conversion left a result");
+    }
+
+    static void EditSpritesheet(Ctx c)
+    {
+        var p = c.NewPlugin(new FakeLudoApi.Behavior { PollsUntilDone = 1, PollAfterMs = 1 });
+        Tab(p, "Sprites", "currentSpriteTab", "ImageToSpritesheet");
+        p.Set("spritesheetInitialImageUrl", FakeFile(c, "knight.png"));
+        p.Click("Animate Sprite");
+        c.Require(p.RunUntilIdle(20), "animate never finished");
+        string sheet = (string)PluginDriver.Prop(p.Get("currentSpritesheet"), "SpriteSheetB64");
+        p.Click("Edit This Spritesheet (prompt, outpaint, fix loop, improve)");
+        c.Check(p.Get("currentSpriteTab").ToString() == "EditSpritesheet" && (string)p.Get("editSheetUrl") == sheet, "the hand-off did not open Edit Spritesheet with the sheet");
+
+        // prompt: needs a prompt; everything left on "keep" is left out
+        p.Gui();
+        c.Check(Harness.Buttons.Contains("Edit Spritesheet (3 credits/s for the source's length)"), $"prompt price label missing (buttons: {string.Join(" | ", Harness.Buttons.Distinct())})");
+        p.Set("editSheetPrompt", "make the sword glow");
+        p.Click("Edit Spritesheet (3 credits/s for the source's length)");
+        c.Require(p.RunUntilIdle(20), "prompt edit never finished: " + p.Status);
+        var body = LastBody(c, "/assets/sprite/edit");
+        var keys = body?.Select(kv => kv.Key).Where(k => k != "request_id").OrderBy(k => k).ToList() ?? new List<string>();
+        c.Check(string.Join(",", keys) == "edit_mode,loop,model,prompt,spritesheet_url", $"a 'keep' edit sent {string.Join(",", keys)}");
+        c.Require(p.Get("currentEditedSheet") != null, "no edited sheet");
+        ClickSave(c, p, "Save Spritesheet", "image");
+
+        // options set: each is sent; a duration from the model's list; references
+        p.Set("editSheetModel", "ignis");
+        p.Set("editSheetDuration", 2f);
+        p.Set("editSheetFrames", 16);
+        p.Set("editSheetFrameSize", 128);
+        p.Set("editSheetCrop", 2);
+        p.Set("editSheetPixelGrid", 1);
+        p.Set("editSheetSnapColors", "strict");
+        p.Set("editSheetGif", true);
+        p.Set("editSheetSaveNormals", true);
+        p.Set("editSheetImageInput", FakeFile(c, "glow-ref.png"));
+        p.Click("Add");
+        p.Click("Edit Spritesheet (3 credits)");
+        c.Require(p.RunUntilIdle(20), "edit with options never finished: " + p.Status);
+        body = LastBody(c, "/assets/sprite/edit");
+        c.Check((string)body?["model"] == "ignis" && body?["duration"]?.GetValue<double>() == 2 && body?["frames"]?.GetValue<double>() == 16
+            && body?["frame_size"]?.GetValue<double>() == 128 && body?["crop"]?.GetValue<bool>() == false && body?["use_pixel_grid"]?.GetValue<bool>() == true
+            && (string)body?["snap_colors"] == "strict" && body?["gif"] != null && body?["save_normals"] != null && (body?["images"] as JsonArray)?.Count == 1,
+            $"options not sent as set: {body}");
+        ClickSave(c, p, "Save GIF Preview", "gif");
+
+        // fix loop / improve: no prompt, no model or duration
+        foreach (var mode in new[] { "fix_loop", "improve" })
+        {
+            p.Set("editSheetMode", mode);
+            p.Click("Edit Spritesheet (1 credit per second of the source's video)");
+            c.Require(p.RunUntilIdle(20), $"{mode} never finished: " + p.Status);
+            body = LastBody(c, "/assets/sprite/edit");
+            c.Check((string)body?["edit_mode"] == mode && body?["prompt"] == null && body?["images"] == null && body?["model"] == null && body?["duration"] == null, $"{mode} body: {body}");
+        }
+        // outpaint: a prompt is optional
+        p.Set("editSheetMode", "outpaint");
+        p.Set("editSheetPrompt", "");
+        p.Click("Edit Spritesheet (1 credit per second of the source's video)");
+        c.Require(p.RunUntilIdle(20), "outpaint never finished: " + p.Status);
+        c.CheckClean(p, "/assets/sprite/edit");
+
+        // griffin offers only its 5 s
+        p.Set("editSheetMode", "prompt");
+        p.Set("editSheetPrompt", "add a cape");
+        p.Set("editSheetModel", "griffin-hd");
+        p.Set("editSheetDuration", 2f);
+        p.Gui();
+        c.Check((float)p.Get("editSheetDuration") == 5f, $"Griffin left with {p.Get("editSheetDuration")} s, not its 5");
+
+        // a pasted sheet of unknown length: Hydra must get a length it takes, never "keep"
+        p.Set("editSheetModel", "hydra");
+        p.Set("editSheetDuration", 0f);
+        p.Set("editSheetSourceDuration", 0f);
+        p.Gui();
+        c.Check((float)p.Get("editSheetDuration") == 3f, $"Hydra on a sheet of unknown length kept {p.Get("editSheetDuration")} s");
+
+        // a sheet that is not the user's: the API's reason is shown
+        var q = c.NewPlugin();
+        Tab(q, "Sprites", "currentSpriteTab", "EditSpritesheet");
+        q.Set("editSheetUrl", FakeFile(c, "someone-elses.png"));
+        q.Set("editSheetMode", "fix_loop");
+        q.Click("Edit Spritesheet (1 credit per second of the source's video)");
+        c.Require(q.RunUntilIdle(20), "stuck after a 400");
+        c.Check(q.ErrorDialogs.Any(d => d.Message.Contains("not found in your generations")), $"400 not shown; dialogs: {string.Join(" / ", q.Dialogs)}");
+    }
+
     // ---------------------------------------------------------------- registry
 
     public static class LiveState
@@ -2000,6 +2117,9 @@ public static class Scenarios
         new("generate", "audio: 20 s effects, 300 s music, 1,000-character speech, prices", AudioLimits),
         new("generate", "audio: from a sample (remix, extend, same style)", FromSample),
         new("generate", "animate: snap colors for pixel art", SnapColors),
+        new("generate", "audio: ambiance", c => Audio(c, "Ambiance", "/audio/ambiance", p => { p.Set("ambianceDescription", "windy forest at dusk"); p.Set("ambianceDuration", 12f); }, "Generate Ambiance", "currentAmbiance", "Save Ambiance")),
+        new("generate", "edit image: convert to SVG, save the .svg", ConvertToSvg),
+        new("generate", "edit spritesheet: from Animate Sprite, every mode, keep vs set options", EditSpritesheet),
         new("failure", "job fails: reason shown, no result", JobFails),
         new("failure", "submit 429 queue full: reason shown", QueueFull),
         new("failure", "bad API key: reason shown", BadApiKey),
