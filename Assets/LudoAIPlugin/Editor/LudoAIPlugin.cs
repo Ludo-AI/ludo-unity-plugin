@@ -21,7 +21,7 @@ public class LudoAIPlugin : EditorWindow
     // Release version, sent on every API request as x-ludo-tool-version so Ludo can see
     // which builds are still in use. Bump it with every change under Assets/ (and the
     // README and package name to match): tools/check-version.py enforces this.
-    public const string PluginVersion = "1.0.10";
+    public const string PluginVersion = "1.0.11";
 
     // API key and URL for making requests to Ludo AI
     private string apiKey = ""; // API key loaded from EditorPrefs - user must input their own key
@@ -44,7 +44,7 @@ public class LudoAIPlugin : EditorWindow
     private Texture2D logoTexture;
 
     // Tab system for UI
-    private enum TabState { Models, Sprites, Audio, Settings }
+    private enum TabState { Models, Sprites, Audio, Video, Settings }
     private TabState currentTab = TabState.Sprites;
 
     // Model tab sub-state
@@ -58,6 +58,10 @@ public class LudoAIPlugin : EditorWindow
     // Audio tab sub-state
     private enum AudioTabState { SoundEffect, Music, Ambiance, Voice, Speech, SpeechPreset, FromSample }
     private AudioTabState currentAudioTab = AudioTabState.SoundEffect;
+
+    // Video tab sub-state
+    private enum VideoTabState { FromAudio, Extend, RemoveBackground }
+    private VideoTabState currentVideoTab = VideoTabState.FromAudio;
 
     private GeneratedSprite selectedSprite = null;
     
@@ -328,7 +332,7 @@ public class LudoAIPlugin : EditorWindow
     };
     // The models spritesheet edits take (Forge and Forge Pixel are legacy).
     private readonly string[] editSheetModelOptions = { "hydra", "griffin-hd", "ignis" };
-    private readonly string[] editSheetModelLabels = { "Hydra (3 credits/s)", "Griffin (10 credits, 5 s)", "Ignis (1.5 credits/s)" };
+    private readonly string[] editSheetModelLabels = { "Hydra (3 credits/s)", "Griffin (15 credits, 5 s)", "Ignis (1.5 credits/s)" };
     private readonly string[] editSheetModelHints =
     {
         "Best motion and prompt adherence.",
@@ -428,6 +432,37 @@ public class LudoAIPlugin : EditorWindow
     };
     private readonly string[] sampleTypeOptions = { "auto", "sfx", "ambiance", "music", "speech" };
     private readonly string[] sampleTypeLabels = { "Detect from the audio", "Sound Effect", "Ambiance", "Music", "Voice / Speech" };
+
+    // Video from Audio (POST /assets/video/from-audio, Ignis, 1 credit per second of the
+    // clip): a first frame that follows a sound of up to 10 s; the sound is its soundtrack.
+    private string fromAudioImage = "";
+    private string fromAudioSound = "";
+    private float fromAudioSoundSeconds = 0f; // a Ludo result's length, 0 = not known
+    private string fromAudioPrompt = "";
+    private string fromAudioFinalImage = "";
+    private int fromAudioDuration = 0;        // 0 = auto (the sound's length plus 0.5 s)
+    private bool fromAudioAugment = true;
+    private GeneratedVideo currentFromAudioVideo = null;
+    private const int FromAudioMaxSeconds = 10;
+
+    // Extend Video (POST /assets/video/extend, Ignis, 1 credit per second added): continues
+    // a video the user generated; the result is the whole clip, source included.
+    private string extendVideoInput = "";
+    private string extendPrompt = "";
+    private string extendFinalImage = "";
+    private int extendSeconds = 4;
+    private GeneratedVideo currentExtendedVideo = null;
+    private const int ExtendMaxSeconds = 8;
+
+    // Remove Video Background (POST /assets/video/remove-background, 0.5 credits per started
+    // second): a WebM with alpha (VP9), never an MP4. A transparent result cannot be the
+    // source of another video operation (the API answers 400), so it is offered nowhere.
+    private string removeBgVideoInput = "";
+    private GeneratedVideo currentTransparentVideo = null;
+    private const float VideoCreditsPerSecond = 1f;
+    private const float RemoveVideoBgCreditsPerSecond = 0.5f;
+    private const int RemoveVideoBgFileHoldSeconds = 20;
+    private Vector2 videoScrollPosition;
 
     private string voiceDescription = "";
     private string voiceText = "";
@@ -642,6 +677,9 @@ public class LudoAIPlugin : EditorWindow
                 case TabState.Audio:
                     DrawAudioTab();
                     break;
+                case TabState.Video:
+                    DrawVideoTab();
+                    break;
                 case TabState.Settings:
                     ShowAPIKeyInput();
                     break;
@@ -670,6 +708,9 @@ public class LudoAIPlugin : EditorWindow
 
         if (GUILayout.Toggle(currentTab == TabState.Audio, "Audio", EditorStyles.toolbarButton))
             currentTab = TabState.Audio;
+
+        if (GUILayout.Toggle(currentTab == TabState.Video, "Video", EditorStyles.toolbarButton))
+            currentTab = TabState.Video;
 
         if (GUILayout.Toggle(currentTab == TabState.Settings, "Settings", EditorStyles.toolbarButton))
             currentTab = TabState.Settings;
@@ -4571,6 +4612,10 @@ public class LudoAIPlugin : EditorWindow
                 {
                     UseForEdit(image.Url, image.Width, image.Height);
                 }
+                if (GUILayout.Button("Video from Audio", GUILayout.Height(25)))
+                {
+                    UseAsVideoFirstFrame(image.Url);
+                }
                 GUILayout.EndVertical();
                 
                 GUILayout.EndHorizontal();
@@ -4604,7 +4649,7 @@ public class LudoAIPlugin : EditorWindow
     private string EditSheetCostLabel()
     {
         if (editSheetMode != "prompt") return "1 credit per second of the source's video";
-        if (editSheetModel == "griffin-hd") return "10 credits";
+        if (editSheetModel == "griffin-hd") return "15 credits";
         float rate = editSheetModel == "ignis" ? 1.5f : 3f;
         if (editSheetDuration <= 0f) return $"{rate.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)} credits/s for the source's length";
         return FormatCredits((float)(Math.Floor(rate * editSheetDuration * 10.0 + 0.5) / 10.0));
@@ -5216,6 +5261,7 @@ public class LudoAIPlugin : EditorWindow
             {
                 UseAsSample(currentSoundEffect.Url);
             }
+            DrawVideoFromSoundButton(currentSoundEffect);
             GUILayout.EndVertical();
         }
     }
@@ -5430,6 +5476,7 @@ public class LudoAIPlugin : EditorWindow
             {
                 UseAsSample(currentVoice.Url, true);
             }
+            DrawVideoFromSoundButton(currentVoice);
             GUILayout.EndVertical();
         }
     }
@@ -5493,6 +5540,7 @@ public class LudoAIPlugin : EditorWindow
             {
                 UseAsSample(currentSpeech.Url, true);
             }
+            DrawVideoFromSoundButton(currentSpeech);
             GUILayout.EndVertical();
         }
     }
@@ -5565,6 +5613,7 @@ public class LudoAIPlugin : EditorWindow
             {
                 UseAsSample(currentSpeechPreset.Url, true);
             }
+            DrawVideoFromSoundButton(currentSpeechPreset);
             GUILayout.EndVertical();
         }
     }
@@ -5780,6 +5829,385 @@ public class LudoAIPlugin : EditorWindow
 
         yield return GenerateAudio(endpoint, requestData, what, "Audio from a Sample", audio => currentSampleAudio = audio);
     }
+    // ============================
+    // ======= VIDEO TAB UI =======
+    // ============================
+    // Ludo's video tools that start from what the user has: a first frame and a sound
+    // (Video from Audio), a video they generated (Extend), or any clip (Remove Background).
+    // Every video operation refuses a transparent source with a 400; its message is shown.
+
+    private void DrawVideoTab()
+    {
+        GUILayout.BeginHorizontal();
+        if (GUILayout.Toggle(currentVideoTab == VideoTabState.FromAudio, "Video from Audio", EditorStyles.toolbarButton))
+            currentVideoTab = VideoTabState.FromAudio;
+        if (GUILayout.Toggle(currentVideoTab == VideoTabState.Extend, "Extend Video", EditorStyles.toolbarButton))
+            currentVideoTab = VideoTabState.Extend;
+        if (GUILayout.Toggle(currentVideoTab == VideoTabState.RemoveBackground, "Remove Background", EditorStyles.toolbarButton))
+            currentVideoTab = VideoTabState.RemoveBackground;
+        GUILayout.EndHorizontal();
+
+        GUILayout.Space(10);
+
+        videoScrollPosition = GUILayout.BeginScrollView(videoScrollPosition);
+        switch (currentVideoTab)
+        {
+            case VideoTabState.FromAudio:
+                DrawVideoFromAudioUI();
+                break;
+            case VideoTabState.Extend:
+                DrawExtendVideoUI();
+                break;
+            case VideoTabState.RemoveBackground:
+                DrawRemoveVideoBackgroundUI();
+                break;
+        }
+        GUILayout.EndScrollView();
+    }
+
+    // Hand-offs into the Video tab.
+    private void UseAsVideoSound(GeneratedAudio audio)
+    {
+        fromAudioSound = audio.Url ?? "";
+        fromAudioSoundSeconds = audio.Duration ?? 0f;
+        currentTab = TabState.Video;
+        currentVideoTab = VideoTabState.FromAudio;
+        statusMessage = "Sound loaded into Video from Audio: add the first frame.";
+    }
+
+    private void UseAsVideoFirstFrame(string url)
+    {
+        fromAudioImage = url ?? "";
+        currentTab = TabState.Video;
+        currentVideoTab = VideoTabState.FromAudio;
+        statusMessage = "Image loaded as the first frame: add the sound.";
+    }
+
+    private void UseForVideoExtend(string url)
+    {
+        extendVideoInput = url ?? "";
+        currentTab = TabState.Video;
+        currentVideoTab = VideoTabState.Extend;
+        statusMessage = "Video loaded into Extend Video.";
+    }
+
+    private void UseForVideoBackgroundRemoval(string url)
+    {
+        removeBgVideoInput = url ?? "";
+        currentTab = TabState.Video;
+        currentVideoTab = VideoTabState.RemoveBackground;
+        statusMessage = "Video loaded into Remove Background.";
+    }
+
+    // On a sound result in the Audio tab. A sound known to be over 10 s cannot be used.
+    private void DrawVideoFromSoundButton(GeneratedAudio audio)
+    {
+        if (audio == null) return;
+        bool tooLong = audio.Duration.HasValue && audio.Duration.Value > FromAudioMaxSeconds;
+        GUI.enabled = !tooLong;
+        if (GUILayout.Button(tooLong ? "Too long for Video from Audio (over 10 s)" : "Make a Video from This Sound", GUILayout.Height(24)))
+        {
+            UseAsVideoSound(audio);
+        }
+        GUI.enabled = true;
+    }
+
+    // A video file from disk as a data URI (MP4, WebM or MOV, up to 15MB).
+    private string PickVideoFileAsDataUri(string title)
+    {
+        string path = EditorUtility.OpenFilePanel(title, "Assets", "mp4,webm,mov");
+        if (string.IsNullOrEmpty(path)) return null;
+        try
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            if (bytes.Length > MaxUploadBytes)
+            {
+                statusMessage = "This video file is larger than 15MB, the most the API takes.";
+                EditorUtility.DisplayDialog("Error", statusMessage, "OK");
+                return null;
+            }
+            string ext = Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+            string mime = ext == "mov" ? "quicktime" : ext;
+            statusMessage = $"Video loaded from project ({Path.GetFileName(path)})";
+            return $"data:video/{mime};base64,{Convert.ToBase64String(bytes)}";
+        }
+        catch (Exception e)
+        {
+            statusMessage = $"Error loading video: {e.Message}";
+            EditorUtility.DisplayDialog("Error", $"Failed to load video: {e.Message}", "OK");
+            return null;
+        }
+    }
+
+    private static string VideoDurationOption(int seconds)
+    {
+        return seconds == 1 ? "1 second" : $"{seconds} seconds";
+    }
+
+    private void DrawVideoFromAudioUI()
+    {
+        GUILayout.Label("Video from Audio", EditorStyles.boldLabel);
+        GUILayout.Label("A clip from a first frame that follows a sound: a character says a voice line in sync, the scene reacts on cue to a sound effect, or moves to music. The sound becomes the clip's soundtrack. Runs on Ignis; a render takes about 40-90 seconds.", EditorStyles.helpBox);
+        GUILayout.Space(5);
+
+        DrawTileSlot("First Frame (URL or base64):", ref fromAudioImage, "Select Image");
+
+        GUILayout.Space(5);
+
+        GUILayout.BeginHorizontal();
+        GUILayout.Label("Sound (URL or base64):");
+        if (GUILayout.Button("Select from Project", GUILayout.Width(150)))
+        {
+            string loaded = PickAudioFileAsDataUri("Select Sound for the Video");
+            if (!string.IsNullOrEmpty(loaded))
+            {
+                fromAudioSound = loaded;
+                fromAudioSoundSeconds = 0f;
+            }
+        }
+        GUILayout.EndHorizontal();
+        string sound = EditorGUILayout.TextField(fromAudioSound);
+        if (sound != fromAudioSound)
+        {
+            fromAudioSound = sound;
+            fromAudioSoundSeconds = 0f;
+        }
+        GUILayout.Label("Up to 10 seconds; silent audio is refused. The spoken words are transcribed from the sound, so they need not be typed. \"Make a Video from This Sound\" on a voice line or sound effect in the Audio tab brings it here.", EditorStyles.miniLabel);
+
+        GUILayout.Space(5);
+
+        GUILayout.Label("Directions (optional: acting, gestures, camera moves, what happens before or after the line):");
+        fromAudioPrompt = EditorGUILayout.TextArea(fromAudioPrompt, GUILayout.Height(40));
+
+        GUILayout.Space(5);
+
+        DrawTileSlot("End Frame (optional):", ref fromAudioFinalImage, "Select End Image");
+
+        GUILayout.Space(5);
+
+        // 0 = auto; a set length must be at least the sound's (the API checks it).
+        var labels = new string[FromAudioMaxSeconds + 1];
+        labels[0] = "Auto (the sound's length + 0.5 s)";
+        for (int i = 1; i <= FromAudioMaxSeconds; i++) labels[i] = VideoDurationOption(i);
+        int minSeconds = fromAudioSoundSeconds > 0f ? Mathf.CeilToInt(fromAudioSoundSeconds) : 1;
+        if (fromAudioDuration > 0 && fromAudioDuration < minSeconds) fromAudioDuration = 0;
+        fromAudioDuration = Math.Max(0, Math.Min(FromAudioMaxSeconds, EditorGUILayout.Popup("Length:", fromAudioDuration, labels)));
+        if (fromAudioDuration > 0 && fromAudioDuration < minSeconds) fromAudioDuration = 0;
+
+        fromAudioAugment = EditorGUILayout.Toggle("Augment Prompt", fromAudioAugment);
+
+        string cost;
+        if (fromAudioDuration > 0)
+            cost = $"1 credit per second of the clip: up to {FormatCredits(fromAudioDuration * VideoCreditsPerSecond)}.";
+        else if (fromAudioSoundSeconds > 0f)
+            cost = $"1 credit per second of the clip: about {FormatCredits(Math.Min(FromAudioMaxSeconds, Mathf.CeilToInt(fromAudioSoundSeconds + 0.5f)) * VideoCreditsPerSecond)}.";
+        else
+            cost = "1 credit per second of the clip, rounded to the second. A sound that is not one of your Ludo results holds 10 credits until the clip's length is known; the rest is refunded.";
+        GUILayout.Label(cost, EditorStyles.miniLabel);
+
+        GUILayout.Space(10);
+
+        GUI.enabled = !isProcessing && !string.IsNullOrWhiteSpace(fromAudioImage) && !string.IsNullOrWhiteSpace(fromAudioSound);
+        if (GUILayout.Button("Make Video", GUILayout.Height(30)))
+        {
+            isProcessing = true;
+            statusMessage = "Making the video...";
+            EditorCoroutineUtility.StartCoroutineOwnerless(CreateVideoFromAudio());
+        }
+        GUI.enabled = true;
+
+        GUILayout.Space(10);
+        GUILayout.Label($"Status: {statusMessage}");
+        GUILayout.Space(10);
+
+        DrawVideoResult(currentFromAudioVideo, "Video", false);
+    }
+
+    private void DrawExtendVideoUI()
+    {
+        GUILayout.Label("Extend Video", EditorStyles.boldLabel);
+        GUILayout.Label("Continues a video you generated by 1 to 8 seconds, on Ignis. The result is the whole clip, the source with the new part attached, so it can be extended again. Sound continues if the source has any.", EditorStyles.helpBox);
+        GUILayout.Space(5);
+
+        GUILayout.Label("Video URL:");
+        extendVideoInput = EditorGUILayout.TextField(extendVideoInput);
+        GUILayout.Label("A video you generated on Ludo in the last 7 days (in the web app, through the API, or here), about 0.7 to 60 seconds long. Files from disk are not accepted; pixel-art and tiling clips are refused.", EditorStyles.miniLabel);
+
+        GUILayout.Space(5);
+
+        GUILayout.Label("What happens next (optional; left empty, the scene continues naturally):");
+        extendPrompt = EditorGUILayout.TextArea(extendPrompt, GUILayout.Height(40));
+
+        GUILayout.Space(5);
+
+        DrawTileSlot("End Frame (optional):", ref extendFinalImage, "Select End Image");
+        GUILayout.Label("Works best as a small change within the same shot (a new pose, an action, something picked up). It does not change the price.", EditorStyles.miniLabel);
+
+        GUILayout.Space(5);
+
+        extendSeconds = EditorGUILayout.IntSlider("Seconds to Add:", extendSeconds, 1, ExtendMaxSeconds);
+
+        GUILayout.Space(10);
+
+        GUI.enabled = !isProcessing && !string.IsNullOrWhiteSpace(extendVideoInput);
+        if (GUILayout.Button($"Extend Video ({FormatCredits(extendSeconds * VideoCreditsPerSecond)})", GUILayout.Height(30)))
+        {
+            isProcessing = true;
+            statusMessage = "Extending the video...";
+            EditorCoroutineUtility.StartCoroutineOwnerless(ExtendVideo());
+        }
+        GUI.enabled = true;
+        GUILayout.Label("1 credit per second added, whatever the source's length.", EditorStyles.miniLabel);
+
+        GUILayout.Space(10);
+        GUILayout.Label($"Status: {statusMessage}");
+        GUILayout.Space(10);
+
+        DrawVideoResult(currentExtendedVideo, "ExtendedVideo", false);
+    }
+
+    private void DrawRemoveVideoBackgroundUI()
+    {
+        GUILayout.Label("Remove Video Background", EditorStyles.boldLabel);
+        GUILayout.Label("The clip with a transparent background, as a WebM with an alpha channel (VP9), not an MP4. Made for sprite animations and other clips of a subject on a plain background. Up to 480 frames (20 seconds at 24 fps); a source larger than 768p comes back at 768p. Keep the source: a transparent video cannot be extended, upscaled or edited.", EditorStyles.helpBox);
+        GUILayout.Space(5);
+
+        GUILayout.BeginHorizontal();
+        GUILayout.Label("Video (URL or base64):");
+        if (GUILayout.Button("Select from Project", GUILayout.Width(150)))
+        {
+            string loaded = PickVideoFileAsDataUri("Select Video");
+            if (!string.IsNullOrEmpty(loaded)) removeBgVideoInput = loaded;
+        }
+        GUILayout.EndHorizontal();
+        removeBgVideoInput = EditorGUILayout.TextField(removeBgVideoInput);
+        GUILayout.Label("A video you generated on Ludo in the last 7 days, or a file of your own (MP4, WebM or MOV, up to 15MB).", EditorStyles.miniLabel);
+
+        GUILayout.Space(10);
+
+        GUI.enabled = !isProcessing && !string.IsNullOrWhiteSpace(removeBgVideoInput);
+        if (GUILayout.Button("Remove Background", GUILayout.Height(30)))
+        {
+            isProcessing = true;
+            statusMessage = "Removing the video's background...";
+            EditorCoroutineUtility.StartCoroutineOwnerless(RemoveVideoBackground());
+        }
+        GUI.enabled = true;
+        GUILayout.Label($"0.5 credits per second of video, each started second counted. A file holds {FormatCredits(RemoveVideoBgFileHoldSeconds * RemoveVideoBgCreditsPerSecond)} until the result's length is known; the rest is refunded.", EditorStyles.miniLabel);
+
+        GUILayout.Space(10);
+        GUILayout.Label($"Status: {statusMessage}");
+        GUILayout.Space(10);
+
+        DrawVideoResult(currentTransparentVideo, "TransparentVideo", true);
+    }
+
+    // A video result: what it is, Save, and the hand-offs it can take. A transparent
+    // result is saved as .webm and goes nowhere else.
+    private void DrawVideoResult(GeneratedVideo video, string baseName, bool transparent)
+    {
+        if (video == null || string.IsNullOrEmpty(video.Url)) return;
+        GUILayout.Label(transparent ? "Transparent Video:" : "Generated Video:", EditorStyles.boldLabel);
+        GUILayout.BeginVertical("box");
+        GUILayout.Label($"URL: {video.Url}");
+        var facts = new List<string>();
+        if (video.Duration.HasValue) facts.Add($"{video.Duration.Value.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)} s");
+        if (video.HasAudio.HasValue) facts.Add(video.HasAudio.Value ? "with sound" : "no sound");
+        if (transparent) facts.Add("WebM with alpha");
+        if (facts.Count > 0) GUILayout.Label(string.Join(" · ", facts), EditorStyles.miniLabel);
+
+        if (GUILayout.Button(transparent ? "Save Video (.webm)" : "Save Video", GUILayout.Height(30)))
+        {
+            string extension = transparent ? "webm" : ExtensionFromUrl(video.Url, "mp4");
+            EditorCoroutineUtility.StartCoroutineOwnerless(DownloadAndSaveFile(video.Url, "Save Video", $"{baseName}_{DateTime.Now:yyyyMMdd_HHmmss}", extension, "Video"));
+        }
+        if (!transparent)
+        {
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(currentVideoTab == VideoTabState.Extend ? "Extend Again" : "Extend This Video", GUILayout.Height(24)))
+            {
+                UseForVideoExtend(video.Url);
+            }
+            if (GUILayout.Button("Remove Its Background", GUILayout.Height(24)))
+            {
+                UseForVideoBackgroundRemoval(video.Url);
+            }
+            GUILayout.EndHorizontal();
+        }
+        GUILayout.EndVertical();
+    }
+
+    private IEnumerator CreateVideoFromAudio()
+    {
+        var payload = new Dictionary<string, object>
+        {
+            ["image"] = fromAudioImage.Trim(),
+            ["audio"] = fromAudioSound.Trim(),
+            ["augment_prompt"] = fromAudioAugment
+        };
+        if (!string.IsNullOrWhiteSpace(fromAudioPrompt)) payload["prompt"] = fromAudioPrompt.Trim();
+        if (!string.IsNullOrWhiteSpace(fromAudioFinalImage)) payload["final_image"] = fromAudioFinalImage.Trim();
+        if (fromAudioDuration > 0) payload["duration"] = fromAudioDuration;
+        yield return RunVideoJob("/assets/video/from-audio", payload, "Making the video", "making the video", "Video from Audio", v => currentFromAudioVideo = v);
+    }
+
+    private IEnumerator ExtendVideo()
+    {
+        var payload = new Dictionary<string, object>
+        {
+            ["video"] = extendVideoInput.Trim(),
+            ["duration"] = extendSeconds
+        };
+        if (!string.IsNullOrWhiteSpace(extendPrompt)) payload["prompt"] = extendPrompt.Trim();
+        if (!string.IsNullOrWhiteSpace(extendFinalImage)) payload["final_image"] = extendFinalImage.Trim();
+        yield return RunVideoJob("/assets/video/extend", payload, "Extending the video", "extending the video", "Extend Video", v => currentExtendedVideo = v);
+    }
+
+    private IEnumerator RemoveVideoBackground()
+    {
+        var payload = new Dictionary<string, object> { ["video"] = removeBgVideoInput.Trim() };
+        yield return RunVideoJob("/assets/video/remove-background", payload, "Removing the background", "removing the video's background", "Remove Video Background", v => currentTransparentVideo = v);
+    }
+
+    private IEnumerator RunVideoJob(string endpoint, Dictionary<string, object> payload, string progressLabel, string action, string dialogName, Action<GeneratedVideo> assign)
+    {
+        var job = new EditorHttpResult();
+        yield return RunApiJob(endpoint, payload, progressLabel, job);
+
+        string dialogTitle = $"{dialogName} Error";
+        if (!job.Success)
+        {
+            statusMessage = FormatEditorHttpError(action, job);
+            Debug.LogError($"[LudoAIPlugin] {statusMessage}");
+            EditorUtility.DisplayDialog(dialogTitle, statusMessage, "OK");
+            isProcessing = false;
+            yield break;
+        }
+
+        try
+        {
+            GeneratedVideo video = JsonConvert.DeserializeObject<GeneratedVideo>(job.Body);
+            if (video != null && !string.IsNullOrEmpty(video.Url))
+            {
+                assign(video);
+                statusMessage = "Video ready! Save it to your project.";
+            }
+            else
+            {
+                statusMessage = "The response contained no video.";
+                Debug.LogWarning($"[LudoAIPlugin] {statusMessage} Body: {job.Body}");
+                EditorUtility.DisplayDialog(dialogTitle, statusMessage, "OK");
+            }
+        }
+        catch (Exception e)
+        {
+            statusMessage = $"Error reading the video: {e.Message}";
+            Debug.LogError($"[LudoAIPlugin] {statusMessage}");
+            EditorUtility.DisplayDialog(dialogTitle, statusMessage, "OK");
+        }
+        isProcessing = false;
+    }
+
     // ============================
     // ===== SPRITE API CALLS =====
     // ============================
@@ -7825,6 +8253,24 @@ public class LudoAIPlugin : EditorWindow
     {
         [JsonProperty("url")]
         public string Url { get; set; }
+
+        // Seconds; null when the response leaves it out.
+        [JsonProperty("duration")]
+        public float? Duration { get; set; }
+    }
+
+    // VideoResult: extendVideo, createVideoFromAudio, removeVideoBackground.
+    [Serializable]
+    public class GeneratedVideo
+    {
+        [JsonProperty("url")]
+        public string Url { get; set; }
+
+        [JsonProperty("duration")]
+        public float? Duration { get; set; }
+
+        [JsonProperty("has_audio")]
+        public bool? HasAudio { get; set; }
     }
 
     // One clip of an Export 3D request (animation_url + its name in the file).

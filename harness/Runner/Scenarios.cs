@@ -71,6 +71,7 @@ public static class Scenarios
         if (b.Length >= 3 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F') return "gif";
         if (b.Length >= 8 && b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p') return "mp4";
         if (b.Length >= 4 && b[0] == 'O' && b[1] == 'g' && b[2] == 'g' && b[3] == 'S') return "ogg";
+        if (b.Length >= 4 && b[0] == 0x1A && b[1] == 0x45 && b[2] == 0xDF && b[3] == 0xA3) return "webm";
         if (b.Length >= 4 && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4) return "zip";
         if (b.Length >= 1 && b[0] == '{') return "json";
         if (b.Length >= 4 && b[0] == '<' && (b[1] == 's' || b[1] == '?')) return "svg";
@@ -1435,6 +1436,7 @@ public static class Scenarios
             ("Sprites", "currentSpriteTab", new[] { "Image", "ImageToSpritesheet", "EditSpritesheet", "Upscale", "Edit", "Tileset" }),
             ("Models", "currentModelTab", new[] { "Create", "Rig", "Animate", "Directional", "Export" }),
             ("Audio", "currentAudioTab", new[] { "SoundEffect", "Music", "Ambiance", "Voice", "Speech", "SpeechPreset", "FromSample" }),
+            ("Video", "currentVideoTab", new[] { "FromAudio", "Extend", "RemoveBackground" }),
             ("Settings", null, new string[] { null }),
         };
         foreach (var (tab, field, subs) in screens)
@@ -2070,6 +2072,183 @@ public static class Scenarios
         c.Check(q.ErrorDialogs.Any(d => d.Message.Contains("not found in your generations")), $"400 not shown; dialogs: {string.Join(" / ", q.Dialogs)}");
     }
 
+    // A Ludo audio result with a known length, as the API would have returned it.
+    static object NewAudio(string url, float? seconds)
+    {
+        var t = PluginDriver.PluginAssembly.GetType("LudoAIPlugin+GeneratedAudio", throwOnError: true)!;
+        var a = Activator.CreateInstance(t)!;
+        t.GetProperty("Url")!.SetValue(a, url);
+        t.GetProperty("Duration")!.SetValue(a, seconds);
+        return a;
+    }
+
+    static List<string> SentKeys(JsonObject body) => body?.Select(kv => kv.Key).Where(k => k != "request_id").OrderBy(k => k).ToList() ?? new List<string>();
+
+    static void VideoFromAudio(Ctx c)
+    {
+        var p = c.NewPlugin(new FakeLudoApi.Behavior { PollsUntilDone = 1, PollAfterMs = 1 });
+        c.Require(p.Has("fromAudioSound"), "no Video from Audio in this build");
+
+        // the first frame from a generated image, the sound from a speech result
+        Tab(p, "Sprites", "currentSpriteTab", "Image");
+        p.Set("imagePrompt", "a knight, portrait");
+        p.Click("Generate Image(s)");
+        c.Require(p.RunUntilIdle(30), "image never finished");
+        string image = (string)PluginDriver.Prop(((IList)p.Get("generatedImages"))[0], "Url");
+        p.Click("Video from Audio");
+        c.Check(p.Get("currentTab").ToString() == "Video" && p.Get("currentVideoTab").ToString() == "FromAudio" && p.Get<string>("fromAudioImage") == image, "'Video from Audio' on an image did not hand it over as the first frame");
+        c.Check(!ButtonEnabled(p, "Make Video"), "Make Video can be sent without a sound");
+
+        Tab(p, "Audio", "currentAudioTab", "SpeechPreset");
+        p.Set("speechPresetText", "Halt! Who goes there?");
+        p.Click("Generate Speech");
+        c.Require(p.RunUntilIdle(30), "speech never finished");
+        string sound = (string)PluginDriver.Prop(p.Get("currentSpeechPreset"), "Url");
+        p.Click("Make a Video from This Sound");
+        c.Check(p.Get("currentTab").ToString() == "Video" && p.Get<string>("fromAudioSound") == sound && p.Get<float>("fromAudioSoundSeconds") == 2.5f, "'Make a Video from This Sound' did not hand the line over with its length");
+
+        // auto length: priced at the sound + 0.5 s, rounded up; no duration sent
+        p.Gui();
+        c.Check(Harness.Labels.Any(l => l.Contains("about 3 credits")), $"auto length not priced at 3 credits ({Harness.Labels.FirstOrDefault(l => l.Contains("credit"))})");
+        p.Click("Make Video");
+        c.Require(p.RunUntilIdle(30), "video from audio never finished: " + p.Status);
+        var body = LastBody(c, "/assets/video/from-audio");
+        c.Check(string.Join(",", SentKeys(body)) == "audio,augment_prompt,image" && (string)body?["image"] == image && (string)body?["audio"] == sound
+            && body?["augment_prompt"]?.GetValue<bool>() == true, $"auto request {body}");
+        var video = p.Get("currentFromAudioVideo");
+        c.Require(video != null && !string.IsNullOrEmpty((string)PluginDriver.Prop(video, "Url")), $"no video; dialogs: {string.Join(" / ", p.Dialogs)}");
+        ClickSave(c, p, "Save Video", "mp4");
+
+        // everything set: length, directions, end frame from the project, no augment
+        string file = Path.Combine(c.OutDir, "end.png");
+        File.WriteAllBytes(file, UnityEngine.FakeImage.Png(64, 64));
+        Harness.OpenFilePanel = (title, ext) => title.Contains("End") ? file : "";
+        p.Click("Select End Image");
+        c.Check(p.Get<string>("fromAudioFinalImage").StartsWith("data:image/png;base64,"), "end frame not loaded from the project");
+        p.Set("fromAudioDuration", 6);
+        p.Set("fromAudioPrompt", "he steps forward, raising his sword");
+        p.Set("fromAudioAugment", false);
+        p.Gui();
+        c.Check(Harness.Labels.Any(l => l.Contains("up to 6 credits")), "a 6 s clip not priced at up to 6 credits");
+        p.Click("Make Video");
+        c.Require(p.RunUntilIdle(30), "second video never finished: " + p.Status);
+        body = LastBody(c, "/assets/video/from-audio");
+        c.Check(body?["duration"]?.GetValue<double>() == 6 && (string)body?["prompt"] == "he steps forward, raising his sword" && ((string)body?["final_image"] ?? "").StartsWith("data:image/png")
+            && body?["augment_prompt"]?.GetValue<bool>() == false, $"full request {body}");
+        c.CheckClean(p, "/assets/video/from-audio");
+
+        // a length shorter than the known sound falls back to auto
+        p.Set("fromAudioSoundSeconds", 4.2f);
+        p.Set("fromAudioDuration", 3);
+        p.Gui();
+        c.Check(p.Get<int>("fromAudioDuration") == 0, $"a 3 s clip kept for a 4.2 s sound ({p.Get("fromAudioDuration")})");
+
+        // a sound effect over 10 s cannot be handed over
+        Tab(p, "Audio", "currentAudioTab", "SoundEffect");
+        p.Set("currentSoundEffect", NewAudio(FakeFile(c, "long-audio.mp3"), 14f));
+        c.Check(!ButtonEnabled(p, "Too long for Video from Audio (over 10 s)"), "a 14 s sound can be handed to Video from Audio");
+
+        // the result goes on to Extend
+        Tab(p, "Video", "currentVideoTab", "FromAudio");
+        string url = (string)PluginDriver.Prop(p.Get("currentFromAudioVideo"), "Url");
+        p.Click("Extend This Video");
+        c.Check(p.Get("currentVideoTab").ToString() == "Extend" && p.Get<string>("extendVideoInput") == url, "'Extend This Video' did not hand the clip over");
+    }
+
+    static void ExtendVideo(Ctx c)
+    {
+        var p = c.NewPlugin(new FakeLudoApi.Behavior { PollsUntilDone = 1, PollAfterMs = 1 });
+        c.Require(p.Has("extendVideoInput"), "no Extend Video in this build");
+        Tab(p, "Video", "currentVideoTab", "Extend");
+        c.Check(!ButtonEnabled(p, "Extend Video (4 credits)"), "Extend Video can be sent without a video");
+        string source = FakeFile(c, "talking-knight-video.mp4");
+        p.Set("extendVideoInput", source);
+        p.Click("Extend Video (4 credits)");
+        c.Require(p.RunUntilIdle(30), "extend never finished: " + p.Status);
+        var body = LastBody(c, "/assets/video/extend");
+        c.Check(string.Join(",", SentKeys(body)) == "duration,video" && (string)body?["video"] == source && body?["duration"]?.GetValue<double>() == 4, $"default extend request {body}");
+        var video = p.Get("currentExtendedVideo");
+        c.Require(video != null, $"no extended video; dialogs: {string.Join(" / ", p.Dialogs)}");
+        c.Check(Harness.Labels.Any(l => l.Contains("9 s") && l.Contains("with sound")), "the whole clip's length and sound are not shown");
+        ClickSave(c, p, "Save Video", "mp4");
+
+        // extend the result again, with what happens next and an end frame
+        string url = (string)PluginDriver.Prop(video, "Url");
+        p.Click("Extend Again");
+        c.Check(p.Get<string>("extendVideoInput") == url, "'Extend Again' did not take the extended clip");
+        string file = Path.Combine(c.OutDir, "pose.png");
+        File.WriteAllBytes(file, UnityEngine.FakeImage.Png(64, 64));
+        Harness.OpenFilePanel = (title, ext) => title.Contains("End") ? file : "";
+        p.Click("Select End Image");
+        p.Set("extendPrompt", "he sheathes his sword and bows");
+        p.Set("extendSeconds", 8);
+        p.Click("Extend Video (8 credits)");
+        c.Require(p.RunUntilIdle(30), "second extend never finished: " + p.Status);
+        body = LastBody(c, "/assets/video/extend");
+        c.Check((string)body?["video"] == url && body?["duration"]?.GetValue<double>() == 8 && (string)body?["prompt"] == "he sheathes his sword and bows"
+            && ((string)body?["final_image"] ?? "").StartsWith("data:image/png"), $"full extend request {body}");
+        c.CheckClean(p, "/assets/video/extend");
+
+        // a video that is not the user's: the API's reason is shown
+        var q = c.NewPlugin();
+        Tab(q, "Video", "currentVideoTab", "Extend");
+        q.Set("extendVideoInput", "https://example.com/some-clip.mp4");
+        q.Click("Extend Video (4 credits)");
+        c.Require(q.RunUntilIdle(20), "stuck after a 400");
+        c.Check(q.ErrorDialogs.Any(d => d.Message.Contains("No video found for this URL")), $"400 not shown; dialogs: {string.Join(" / ", q.Dialogs)}");
+        c.Check(q.Get("currentExtendedVideo") == null, "a refused extension left a result");
+    }
+
+    static void RemoveVideoBackground(Ctx c)
+    {
+        var p = c.NewPlugin(new FakeLudoApi.Behavior { PollsUntilDone = 1, PollAfterMs = 1 });
+        c.Require(p.Has("removeBgVideoInput"), "no Remove Video Background in this build");
+
+        // from an Extend result
+        Tab(p, "Video", "currentVideoTab", "Extend");
+        p.Set("extendVideoInput", FakeFile(c, "slime-video.mp4"));
+        p.Click("Extend Video (4 credits)");
+        c.Require(p.RunUntilIdle(30), "extend never finished: " + p.Status);
+        string url = (string)PluginDriver.Prop(p.Get("currentExtendedVideo"), "Url");
+        p.Click("Remove Its Background");
+        c.Check(p.Get("currentVideoTab").ToString() == "RemoveBackground" && p.Get<string>("removeBgVideoInput") == url, "'Remove Its Background' did not hand the clip over");
+        p.Gui();
+        c.Check(Harness.Labels.Any(l => l.Contains("0.5 credits per second") && l.Contains("10 credits")), "Remove Background price not shown");
+        p.Click("Remove Background");
+        c.Require(p.RunUntilIdle(30), "background removal never finished: " + p.Status);
+        var body = LastBody(c, "/assets/video/remove-background");
+        c.Check(string.Join(",", SentKeys(body)) == "video" && (string)body?["video"] == url, $"remove background request {body}");
+        var video = p.Get("currentTransparentVideo");
+        c.Require(video != null, $"no transparent video; dialogs: {string.Join(" / ", p.Dialogs)}");
+        // a WebM with alpha, saved as .webm; it is offered to nothing else
+        p.Gui();
+        c.Check(!Harness.Buttons.Contains("Extend This Video") && !Harness.Buttons.Contains("Remove Its Background"), "a transparent result is offered to Extend or Remove Background");
+        ClickSave(c, p, "Save Video (.webm)", "webm");
+
+        // a file from the project goes as data:video/...;base64
+        string file = Path.Combine(c.OutDir, "walk.mp4");
+        File.WriteAllBytes(file, FakeLudoApi.FileBytes("x.mp4"));
+        Harness.OpenFilePanel = (title, ext) => title.Contains("Video") ? file : "";
+        p.Click("Select from Project");
+        c.Check(p.Get<string>("removeBgVideoInput").StartsWith("data:video/mp4;base64,"), "a project mp4 not loaded as data:video/mp4");
+        p.Click("Remove Background");
+        c.Require(p.RunUntilIdle(30), "file background removal never finished: " + p.Status);
+        c.CheckClean(p, "/assets/video/remove-background");
+
+        // the transparent result as a source: refused with the API's reason, nothing kept
+        string transparent = (string)PluginDriver.Prop(video, "Url");
+        foreach (var (sub, field, button) in new[] { ("RemoveBackground", "removeBgVideoInput", "Remove Background"), ("Extend", "extendVideoInput", "Extend Video (4 credits)") })
+        {
+            var q = c.NewPlugin();
+            Tab(q, "Video", "currentVideoTab", sub);
+            q.Set(field, transparent);
+            q.Click(button);
+            c.Require(q.RunUntilIdle(20), $"{sub}: stuck after a 400");
+            c.Check(q.ErrorDialogs.Any(d => d.Message.Contains("transparent background")), $"{sub}: transparent source 400 not shown; dialogs: {string.Join(" / ", q.Dialogs)}");
+            c.Check(q.Get("currentTransparentVideo") == null && q.Get("currentExtendedVideo") == null, $"{sub}: a refused request left a result");
+        }
+    }
+
     // ---------------------------------------------------------------- registry
 
     public static class LiveState
@@ -2120,6 +2299,9 @@ public static class Scenarios
         new("generate", "audio: ambiance", c => Audio(c, "Ambiance", "/audio/ambiance", p => { p.Set("ambianceDescription", "windy forest at dusk"); p.Set("ambianceDuration", 12f); }, "Generate Ambiance", "currentAmbiance", "Save Ambiance")),
         new("generate", "edit image: convert to SVG, save the .svg", ConvertToSvg),
         new("generate", "edit spritesheet: from Animate Sprite, every mode, keep vs set options", EditSpritesheet),
+        new("generate", "video from audio: image and sound hand-offs, auto vs set length, prices", VideoFromAudio),
+        new("generate", "extend video: default, extend again with an end frame, someone else's video", ExtendVideo),
+        new("generate", "remove video background: hand-off, file, save .webm, transparent source refused", RemoveVideoBackground),
         new("failure", "job fails: reason shown, no result", JobFails),
         new("failure", "submit 429 queue full: reason shown", QueueFull),
         new("failure", "bad API key: reason shown", BadApiKey),

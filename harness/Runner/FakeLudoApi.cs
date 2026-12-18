@@ -11,7 +11,7 @@ namespace LudoHarness;
 //   POST <generation>        -> 202 PublicJob, or 200 result when async:false
 //   GET  /assets/jobs/{id}   -> PublicJob; ?wait=N long-polls; poll_after_ms while live
 // Request bodies are validated against the contract snapshot. Result URLs point back
-// at this server and serve bytes with the real formats (webp, mp3, glb, mp4).
+// at this server and serve bytes with the real formats (webp, mp3, glb, mp4, webm).
 public class FakeLudoApi : IDisposable
 {
     public class Behavior
@@ -69,6 +69,7 @@ public class FakeLudoApi : IDisposable
         "/assets/3d-model/export", "/assets/tile", "/assets/tileset", "/assets/tileset/edit",
         "/audio/transform", "/audio/extend", "/audio/same-style",
         "/audio/ambiance", "/assets/image/svg", "/assets/sprite/edit",
+        "/assets/video/extend", "/assets/video/from-audio", "/assets/video/remove-background",
     };
 
     // Free synchronous POSTs: validated like the rest, answered at once, never a job.
@@ -429,6 +430,26 @@ public class FakeLudoApi : IDisposable
                 if (editMode is "fix_loop" or "improve" && has("prompt")) return (400, $"'prompt' is not accepted when edit_mode is '{editMode}'");
                 if (has("duration") && (string)body["model"] == "griffin-hd" && body["duration"]!.GetValue<double>() != 5) return (400, "Invalid duration for model 'griffin-hd'");
                 return null;
+            case "/assets/video/extend":
+            case "/assets/video/remove-background":
+                // findUserGeneration / assertOpaqueSource (public-api.js): a transparent
+                // source is refused before anything is held; extend takes only the account's
+                // own videos, remove-background also a file (base64) or a url on Ludo's storage.
+                string video = ((string)body["video"] ?? "").Trim();
+                if (video.Contains("-nobg")) return (400, "This video has a transparent background, and editing, extending, upscaling or removing its background would give back an opaque video. Use the video it was made from instead.");
+                bool isUrl = video.StartsWith("http://") || video.StartsWith("https://");
+                if (api.EndsWith("/extend"))
+                {
+                    if (!isUrl || !video.StartsWith(Root)) return (400, "No video found for this URL. It must be a video you generated in the last 7 days.");
+                    if (body["duration"] != null && !IsWholeIn(body["duration"]!, 1, 8)) return (400, $"Invalid duration {body["duration"]} for video extension. Valid durations: 1, 2, 3, 4, 5, 6, 7, 8");
+                }
+                else if (isUrl && !video.StartsWith(Root))
+                    return (400, "No video of yours found for this URL. Pass the url of a video you generated in the last 7 days, or send the file itself as base64 (MP4, WebM or MOV, up to 15MB).");
+                else if (!isUrl && !video.StartsWith("data:video/")) return (400, "Error: Invalid video");
+                return null;
+            case "/assets/video/from-audio":
+                if (body["duration"] != null && !IsWholeIn(body["duration"]!, 1, 10)) return (400, $"Invalid duration {body["duration"]} for audio to video. Valid durations: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, or leave it out for the sound's length plus 0.5 seconds.");
+                return null;
             default:
                 return null;
         }
@@ -438,6 +459,12 @@ public class FakeLudoApi : IDisposable
             lock (Animations) if (!Animations.Any(a => (string)a["id"] == id)) return (404, "Animation not found");
         }
         return null;
+    }
+
+    static bool IsWholeIn(JsonNode n, int min, int max)
+    {
+        double d = n.GetValue<double>();
+        return d == Math.Floor(d) && d >= min && d <= max;
     }
 
     // Width and height of a PNG data URI (its IHDR), or null for anything else.
@@ -755,6 +782,12 @@ public class FakeLudoApi : IDisposable
                         ["motion"] = 0.42, ["fit_rmse"] = 0.01,
                     });
                 return new JsonObject { ["animations"] = anims };
+            case "/assets/video/extend":
+            case "/assets/video/from-audio":
+                double seconds = job.Path.EndsWith("/extend") ? 5 + (b["duration"]?.GetValue<double>() ?? 4) : (b["duration"]?.GetValue<double>() ?? 3);
+                return new JsonObject { ["url"] = F($"{job.Id}-video.mp4"), ["duration"] = seconds, ["has_audio"] = true, ["request_id"] = (string)b["request_id"], ["created_at"] = now };
+            case "/assets/video/remove-background":
+                return new JsonObject { ["url"] = F($"{job.Id}-nobg.webm"), ["duration"] = 4.2, ["has_audio"] = false, ["request_id"] = (string)b["request_id"], ["created_at"] = now };
             default: // audio
                 return new JsonObject { ["url"] = F($"{job.Id}-audio.mp3"), ["type"] = "sfx", ["duration"] = 2.5, ["request_id"] = null, ["created_at"] = now };
         }
@@ -777,6 +810,10 @@ public class FakeLudoApi : IDisposable
                 break;
             case ".mp4":
                 ms.Write(new byte[] { 0, 0, 0, 0x18 }); ms.Write("ftypisom"u8); ms.Write(new byte[12]);
+                break;
+            case ".webm":
+                // EBML header, DocType "webm"
+                ms.Write(new byte[] { 0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x82, 0x84 }); ms.Write("webm"u8); ms.Write(new byte[16]);
                 break;
             case ".gif":
                 ms.Write("GIF89a"u8); ms.Write(new byte[16]);
@@ -809,7 +846,7 @@ public class FakeLudoApi : IDisposable
         ctx.Response.StatusCode = 200;
         ctx.Response.ContentType = Path.GetExtension(name) switch
         {
-            ".webp" => "image/webp", ".mp3" => "audio/mpeg", ".glb" => "model/gltf-binary", ".mp4" => "video/mp4", ".gif" => "image/gif", ".zip" => "application/zip", ".stl" => "model/stl", ".svg" => "image/svg+xml", _ => "image/png",
+            ".webp" => "image/webp", ".mp3" => "audio/mpeg", ".glb" => "model/gltf-binary", ".mp4" => "video/mp4", ".webm" => "video/webm", ".gif" => "image/gif", ".zip" => "application/zip", ".stl" => "model/stl", ".svg" => "image/svg+xml", _ => "image/png",
         };
         ctx.Response.ContentLength64 = bytes.Length;
         await ctx.Response.OutputStream.WriteAsync(bytes);
