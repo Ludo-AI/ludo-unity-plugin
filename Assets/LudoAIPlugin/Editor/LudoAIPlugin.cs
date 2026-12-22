@@ -21,7 +21,7 @@ public class LudoAIPlugin : EditorWindow
     // Release version, sent on every API request as x-ludo-tool-version so Ludo can see
     // which builds are still in use. Bump it with every change under Assets/ (and the
     // README and package name to match): tools/check-version.py enforces this.
-    public const string PluginVersion = "1.0.11";
+    public const string PluginVersion = "1.0.12";
 
     // API key and URL for making requests to Ludo AI
     private string apiKey = ""; // API key loaded from EditorPrefs - user must input their own key
@@ -551,7 +551,7 @@ public class LudoAIPlugin : EditorWindow
     private readonly string[] model3DModelLabels = { "Prop (4 credits)", "Hero (15 credits)", "Low Poly (10 credits)" };
     private readonly string[] model3DModelHints =
     {
-        "Low-cost, good for everyday props and environment pieces.",
+        "Good for simple characters, props, and environment pieces.",
         "Highly detailed, accurate 3D for close-up assets. Slower.",
         "Clean, game-ready quad meshes with artist-style topology, up to 10,000 faces. A GLB stores triangles: Export 3D as FBX or OBJ to get the quads."
     };

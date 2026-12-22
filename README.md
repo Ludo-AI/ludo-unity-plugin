@@ -7,6 +7,10 @@
 
 ---
 
+## What's New in 1.0.12
+
+- **Create 3D**: the **Prop** model's hint now reads "Good for simple characters, props, and environment pieces", as on Ludo.
+
 ## What's New in 1.0.11
 
 - **Video** (a new tab) with three tools that start from what you have:
@@ -171,7 +175,7 @@ The **Ludo AI Plugin** is a Unity Editor extension that integrates AI-powered as
 
 ### Step 1: Install the Plugin
 
-1. Download **`LudoAI_Plugin_1.0.11.unitypackage`** from the [latest release](https://github.com/Ludo-AI/ludo-unity-plugin/releases/latest)
+1. Download **`LudoAI_Plugin_1.0.12.unitypackage`** from the [latest release](https://github.com/Ludo-AI/ludo-unity-plugin/releases/latest)
 2. In Unity: **Assets** → **Import Package** → **Custom Package...**, pick the file, and click **Import** (or double-click the file with your project open)
 3. Everything lands in `Assets/LudoAIPlugin/`, dependencies included (Editor Coroutines, Newtonsoft.Json, WebP decoder)
 
@@ -380,7 +384,7 @@ The **3D Models** tab has five subtabs: **Create 3D**, **Rig Model**, **Animate 
    - Click "Select from Project" to use existing image
    - Or paste base64 encoded image
 
-   **Model**: **Prop** (4 credits, default) is low-cost and suits everyday props and environment pieces; **Hero** (15 credits) is far more detailed and accurate, for close-up assets, but slower; **Low Poly** (10 credits) makes clean, game-ready quad meshes with artist-style topology, up to 10,000 faces. A GLB stores triangles, so use **Export 3D** (FBX or OBJ) to get a Low Poly model's quads.
+   **Model**: **Prop** (4 credits, default) is low-cost and suits simple characters, props, and environment pieces; **Hero** (15 credits) is far more detailed and accurate, for close-up assets, but slower; **Low Poly** (10 credits) makes clean, game-ready quad meshes with artist-style topology, up to 10,000 faces. A GLB stores triangles, so use **Export 3D** (FBX or OBJ) to get a Low Poly model's quads.
 
    **Back View (optional, every model)**: an image of the *same* subject seen from behind (rotated 180°), at the same scale, pose and style. Paste a URL or click "Select Back View". The model's back then follows it instead of being invented from the front. Only a back view works - a side or three-quarter view distorts the model. No extra cost.
 
