@@ -166,8 +166,8 @@ public static class Scenarios
         c.CheckClean(p, "/assets/sprite/animate");
         ClickSave(c, p, "Save Spritesheet", "image");
         if (gif || ButtonShown(p, "Save GIF Preview")) ClickSave(c, p, "Save GIF Preview", "gif");
-        bool hydra = (string)body?["model"] is null or "hydra";
-        if (!c.Live && hydra) c.Check(ButtonShown(p, "Save Sound Effect"), "hydra returned a sound effect but there is no button to save it");
+        bool hydra2 = (string)body?["model"] is null or "hydra-2";
+        if (!c.Live && hydra2) c.Check(ButtonShown(p, "Save Sound Effect"), "hydra-2 returned a sound effect but there is no button to save it");
         if (ButtonShown(p, "Save Sound Effect")) ClickSave(c, p, "Save Sound Effect", "mp3");
     }
 
@@ -2055,12 +2055,12 @@ public static class Scenarios
         p.Gui();
         c.Check((float)p.Get("editSheetDuration") == 5f, $"Griffin left with {p.Get("editSheetDuration")} s, not its 5");
 
-        // a pasted sheet of unknown length: Hydra must get a length it takes, never "keep"
-        p.Set("editSheetModel", "hydra");
+        // a pasted sheet of unknown length: Hydra 2 must get a length it takes, never "keep"
+        p.Set("editSheetModel", "hydra-2");
         p.Set("editSheetDuration", 0f);
         p.Set("editSheetSourceDuration", 0f);
         p.Gui();
-        c.Check((float)p.Get("editSheetDuration") == 3f, $"Hydra on a sheet of unknown length kept {p.Get("editSheetDuration")} s");
+        c.Check((float)p.Get("editSheetDuration") == 3f, $"Hydra 2 on a sheet of unknown length kept {p.Get("editSheetDuration")} s");
 
         // a sheet that is not the user's: the API's reason is shown
         var q = c.NewPlugin();

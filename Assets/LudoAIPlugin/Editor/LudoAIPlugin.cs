@@ -21,7 +21,7 @@ public class LudoAIPlugin : EditorWindow
     // Release version, sent on every API request as x-ludo-tool-version so Ludo can see
     // which builds are still in use. Bump it with every change under Assets/ (and the
     // README and package name to match): tools/check-version.py enforces this.
-    public const string PluginVersion = "1.0.12";
+    public const string PluginVersion = "1.0.13";
 
     // API key and URL for making requests to Ludo AI
     private string apiKey = ""; // API key loaded from EditorPrefs - user must input their own key
@@ -82,9 +82,9 @@ public class LudoAIPlugin : EditorWindow
     
     // Spritesheet export options
     private readonly int[] frameOptions = { 4, 9, 16, 25, 36, 49, 64 };
-    // 0 = maximum resolution, -1 = AI 1.5x upscale, -9 = match the input frame's size and position
-    private readonly int[] frameSizeOptions = { 32, 64, 96, 128, 192, 256, 384, 0, -1, -9 };
-    private readonly string[] frameSizeLabels = { "32x32", "64x64", "96x96", "128x128", "192x192", "256x256", "384x384", "Max", "AI upscale (1.5x)", "Match input frame" };
+    // 0 = maximum resolution, -9 = match the input frame's size and position
+    private readonly int[] frameSizeOptions = { 32, 64, 96, 128, 192, 256, 384, 0, -9 };
+    private readonly string[] frameSizeLabels = { "32x32", "64x64", "96x96", "128x128", "192x192", "256x256", "384x384", "Max", "Match input frame" };
     private readonly string[] marginModeOptions = { "auto", "manual", "none" };
     private readonly string[] marginModeLabels = { "Auto", "Manual", "No margin" };
     
@@ -108,7 +108,7 @@ public class LudoAIPlugin : EditorWindow
     private Vector2 imagesScrollPosition;
 
     // Updated Spritesheet Animation Variables
-    private string spritesheetModel = "hydra";
+    private string spritesheetModel = "hydra-2";
     private float spritesheetDuration = 3.0f;
     private string spritesheetImageType = "sprite";
     private string spritesheetFinalImage = "";
@@ -125,7 +125,7 @@ public class LudoAIPlugin : EditorWindow
     private string spritesheetClipPerspective = "horizon";
     private string spritesheetClipDirection = "S";
     private string spritesheetClipPrompt = "";
-    private string transferModel = "hydra";
+    private string transferModel = "hydra-2";
     private float transferDuration = 3.0f;
     private string transferMarginMode = "manual";
 
@@ -307,7 +307,7 @@ public class LudoAIPlugin : EditorWindow
     private string editSheetPrompt = "";
     private List<string> editSheetImages = new List<string>();
     private string editSheetImageInput = "";
-    private string editSheetModel = "hydra";
+    private string editSheetModel = "hydra-2";
     private float editSheetDuration = 0f; // 0 = keep the source's
     private float editSheetSourceDuration = 0f; // the source's length when known (handed over), else 0
     private int editSheetFrames = 0;       // 0 = keep the source's
@@ -322,21 +322,21 @@ public class LudoAIPlugin : EditorWindow
     private Vector2 editSheetScrollPosition;
     private const int EditSheetMaxImages = 5;
     private readonly string[] editSheetModeOptions = { "prompt", "outpaint", "fix_loop", "improve" };
-    private readonly string[] editSheetModeLabels = { "Edit with a Prompt", "Outpaint (extend the frame)", "Fix Loop", "Improve (Hydra sheets)" };
+    private readonly string[] editSheetModeLabels = { "Edit with a Prompt", "Outpaint (extend the frame)", "Fix Loop", "Improve (legacy Hydra sheets)" };
     private readonly string[] editSheetModeHints =
     {
         "Re-prompt the animation: one short change (under about 50 words) per edit, e.g. \"make the sword glow\". Priced per model, for the duration.",
         "Extends the frame beyond its borders, for a sprite cut off at the edge. Ludo picks the extra margin. A prompt is optional. 1 credit per second of the source's video.",
         "Regenerates only the seam of the loop; the other frames look the same. For a sheet whose loop jumps. No prompt. 1 credit per second of the source's video.",
-        "Re-renders the animation with finer detail (the extra pass Hydra+ runs). Only for a sheet generated with Hydra, not an improved one. No prompt. 1 credit per second of the source's video."
+        "Re-renders the animation with finer detail (the extra pass Hydra+ runs). Only for a sheet generated with the legacy Hydra, not an improved one: Hydra 2 sheets already have this detail. No prompt. 1 credit per second of the source's video."
     };
     // The models spritesheet edits take (Forge and Forge Pixel are legacy).
-    private readonly string[] editSheetModelOptions = { "hydra", "griffin-hd", "ignis" };
-    private readonly string[] editSheetModelLabels = { "Hydra (3 credits/s)", "Griffin (15 credits, 5 s)", "Ignis (1.5 credits/s)" };
+    private readonly string[] editSheetModelOptions = { "hydra-2", "griffin-hd", "ignis" };
+    private readonly string[] editSheetModelLabels = { "Hydra 2 (3 credits/s)", "Griffin (15 credits, 5 s)", "Ignis (1.5 credits/s)" };
     private readonly string[] editSheetModelHints =
     {
-        "Best motion and prompt adherence.",
-        "Highest resolution and best image fidelity.",
+        "Best motion and prompt adherence. Now with improved resolution and details.",
+        "Best for highly detailed sprites with fast motion.",
         "Cheap alternative for appearance edits: the original motion is kept."
     };
     private readonly string[] keepOnOffLabels = { "Keep the source's", "On", "Off" };
@@ -511,19 +511,19 @@ public class LudoAIPlugin : EditorWindow
     
     // Current sprite animation models; the API still accepts legacy ones (forge, blitz,
     // eagle, ...) but they are scheduled for removal. Ignis replaced Forge on 2026-11-16.
-    private readonly string[] spritesheetModelOptions = { "hydra", "griffin-hd", "ignis", "ignis-pixel" };
-    private readonly string[] spritesheetModelLabels = { "Hydra", "Griffin", "Ignis", "Ignis Pixel" };
+    private readonly string[] spritesheetModelOptions = { "hydra-2", "griffin-hd", "ignis", "ignis-pixel" };
+    private readonly string[] spritesheetModelLabels = { "Hydra 2", "Griffin", "Ignis", "Ignis Pixel" };
     private readonly string[] spritesheetModelHints =
     {
-        "Best movement and prompt adherence, and also generates a sound effect. 3 credits/s.",
-        "Highest resolution and best image fidelity. 10 credits per animation, always 5 seconds.",
+        "Best motion and prompt adherence, now with improved resolution and details, and also generates a sound effect. 3 credits/s.",
+        "Best for highly detailed sprites with fast motion. 10 credits per animation, always 5 seconds.",
         "Cheapest alternative, for simple body shapes and simple actions. 1.5 credits/s.",
         "Best for low-res pixel art animations. 1.5 credits/s."
     };
     // Durations (seconds) each model accepts.
     private readonly Dictionary<string, float[]> spritesheetModelDurations = new Dictionary<string, float[]>
     {
-        ["hydra"] = new[] { 3f, 3.5f, 4f, 4.5f, 5f },
+        ["hydra-2"] = new[] { 3f, 3.5f, 4f, 4.5f, 5f },
         ["griffin-hd"] = new[] { 5f },
         ["ignis"] = new[] { 1f, 1.5f, 2f, 2.5f, 3f, 3.5f, 4f, 4.5f, 5f },
         ["ignis-pixel"] = new[] { 1f, 1.5f, 2f, 2.5f, 3f, 3.5f, 4f, 4.5f, 5f }
@@ -532,11 +532,11 @@ public class LudoAIPlugin : EditorWindow
     private readonly string[] animationSourceOptions = { "prompt", "preset", "my_animation" };
     private readonly string[] animationSourceLabels = { "Text Description", "Animation Clip", "My Animation" };
     // Animating a sprite from an Animation Clip or My Animation: its models and rates differ.
-    private readonly string[] transferModelOptions = { "hydra", "ignis", "ignis-pixel" };
-    private readonly string[] transferModelLabels = { "Hydra", "Ignis", "Ignis Pixel" };
+    private readonly string[] transferModelOptions = { "hydra-2", "ignis", "ignis-pixel" };
+    private readonly string[] transferModelLabels = { "Hydra 2", "Ignis", "Ignis Pixel" };
     private readonly string[] transferModelHints =
     {
-        "Best movement and prompt adherence, and also generates a sound effect. 3 credits/s.",
+        "Best motion and prompt adherence, now with improved resolution and details, and also generates a sound effect. 3 credits/s.",
         "Cheapest alternative, for simple body shapes and simple actions. 1.5 credits/s.",
         "Best for low-res pixel art animations. 1.5 credits/s."
     };
@@ -4759,7 +4759,7 @@ public class LudoAIPlugin : EditorWindow
         }
         else if (editSheetMode == "improve")
         {
-            GUILayout.Label("Only for a sheet generated with Hydra (not one improved, loop-fixed or outpainted after an improve); it runs on Hydra.", EditorStyles.miniLabel);
+            GUILayout.Label("Only for a sheet generated with the legacy Hydra (not one improved, loop-fixed or outpainted after an improve); it runs on Hydra.", EditorStyles.miniLabel);
         }
 
         GUILayout.Space(5);
@@ -5066,7 +5066,7 @@ public class LudoAIPlugin : EditorWindow
         else
         {
             int modelIndex = Array.IndexOf(spritesheetModelOptions, spritesheetModel);
-            if (modelIndex < 0) modelIndex = 0; // Default to hydra
+            if (modelIndex < 0) modelIndex = 0; // Default to hydra-2
             modelIndex = EditorGUILayout.Popup(modelIndex, spritesheetModelLabels);
             spritesheetModel = spritesheetModelOptions[modelIndex];
             EditorGUILayout.LabelField(spritesheetModelHints[modelIndex], EditorStyles.helpBox);

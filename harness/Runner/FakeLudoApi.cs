@@ -696,7 +696,7 @@ public class FakeLudoApi : IDisposable
                     ["created_at"] = now,
                 };
                 if (b["gif"] != null && (bool)b["gif"]) s["gif_url"] = F($"{job.Id}-preview.gif");
-                if ((string)b["model"] is null or "hydra") s["audio_url"] = F($"{job.Id}-sfx.mp3");
+                if ((string)b["model"] is null or "hydra-2") s["audio_url"] = F($"{job.Id}-sfx.mp3");
                 if (normals) s["normal_map_url"] = F($"{job.Id}-sheet-normal.webp");
                 return s;
             case "/assets/3d-model":

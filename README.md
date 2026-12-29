@@ -7,6 +7,11 @@
 
 ---
 
+## What's New in 1.0.13
+
+- **Hydra 2 is the new default model** for **Animate Sprite** and **Edit Spritesheet**: much finer detail and a higher resolution than Hydra, at the same price (3 credits per second), and it still comes with a sound effect. It replaces Hydra in the model lists.
+- **AI upscale (1.5x) is gone from Frame Size**, as on Ludo. Use **Max** for the full resolution.
+
 ## What's New in 1.0.12
 
 - **Create 3D**: the **Prop** model's hint now reads "Good for simple characters, props, and environment pieces", as on Ludo.
@@ -140,11 +145,11 @@ The **Ludo AI Plugin** is a Unity Editor extension that integrates AI-powered as
 
 ### Sprite Animation
 - Convert static sprites to animated spritesheets
-- Models: Hydra (with sound effect), Griffin (highest resolution), Ignis (cheapest), Ignis Pixel (pixel art)
+- Models: Hydra 2 (default, with sound effect), Griffin (highly detailed sprites with fast motion), Ignis (cheapest), Ignis Pixel (pixel art)
 - Control frame count (4-64 frames)
-- Frame sizes from 32x32 to 384x384, Max, AI upscale (1.5x) or matching the input frame
-- Export as spritesheet (PNG), GIF, and the sound effect (Hydra)
-- Edit a generated spritesheet: re-prompt it, outpaint, fix its loop, or improve a Hydra sheet
+- Frame sizes from 32x32 to 384x384, Max or matching the input frame
+- Export as spritesheet (PNG), GIF, and the sound effect (Hydra 2 and Ignis)
+- Edit a generated spritesheet: re-prompt it, outpaint, fix its loop, or improve a legacy Hydra sheet
 
 ### 3D Model Generation
 - Convert 2D images to 3D models (Prop, Hero or Low Poly), optionally with a back view of the subject
@@ -175,7 +180,7 @@ The **Ludo AI Plugin** is a Unity Editor extension that integrates AI-powered as
 
 ### Step 1: Install the Plugin
 
-1. Download **`LudoAI_Plugin_1.0.12.unitypackage`** from the [latest release](https://github.com/Ludo-AI/ludo-unity-plugin/releases/latest)
+1. Download **`LudoAI_Plugin_1.0.13.unitypackage`** from the [latest release](https://github.com/Ludo-AI/ludo-unity-plugin/releases/latest)
 2. In Unity: **Assets** → **Import Package** → **Custom Package...**, pick the file, and click **Import** (or double-click the file with your project open)
 3. Everything lands in `Assets/LudoAIPlugin/`, dependencies included (Editor Coroutines, Newtonsoft.Json, WebP decoder)
 
@@ -285,7 +290,7 @@ Turn static sprites into animated spritesheets.
 
 3. **Configure Frames**:
    - **Frame Count**: 4, 9, 16, 25, 36, 49, or 64 frames
-   - **Frame Size**: 32x32 up to 384x384, Max, AI upscale (1.5x), or Match input frame
+   - **Frame Size**: 32x32 up to 384x384, Max, or Match input frame
    - **Loop**: Enable for seamless looping animations
 
 4. **Crop & Margins**:
@@ -295,8 +300,8 @@ Turn static sprites into animated spritesheets.
    - **Margin Mode**: Auto, Manual, or None. In Manual, set the horizontal and vertical margins separately (e.g. more horizontal room for a sword slash, more vertical room for a jump)
 
 5. **Animation Model**:
-   - **Hydra** (default): Best motion and prompt adherence; also generates a sound effect. 3 credits/s, 3-5 s
-   - **Griffin**: Highest resolution and best image fidelity. 10 credits per animation, always 5 s
+   - **Hydra 2** (default): Best motion and prompt adherence, with improved resolution and details; also generates a sound effect. 3 credits/s, 3-5 s
+   - **Griffin**: Best for highly detailed sprites with fast motion. 10 credits per animation, always 5 s
    - **Ignis**: Cheapest alternative, for simple body shapes and simple actions. 1.5 credits/s, 1-5 s
    - **Ignis Pixel**: Best for low-res pixel art. 1.5 credits/s, 1-5 s
 
@@ -309,7 +314,7 @@ Turn static sprites into animated spritesheets.
 
 9. **Generate**: Click "Animate Sprite". The status line shows the job's progress.
 
-10. **Save**: "Save Spritesheet" (PNG), "Save GIF Preview" (when a GIF was requested), "Save Sound Effect" (Hydra)
+10. **Save**: "Save Spritesheet" (PNG), "Save GIF Preview" (when a GIF was requested), "Save Sound Effect" (Hydra 2 and Ignis)
 
 **Using Spritesheets in Unity:**
 
@@ -324,10 +329,10 @@ After saving:
 
 Change a spritesheet you generated in the last 7 days. Click **Edit This Spritesheet** under an Animate Sprite result, or open the **Edit Spritesheet** subtab and paste the sheet's URL (a spritesheet from elsewhere is refused). Pick the **Edit**:
 
-- **Edit with a Prompt**: one short change per edit ("make the sword glow", under about 50 words), with up to 5 optional **Reference Images** (two, at most three, work best). **Model**: Hydra (3 credits/s, best motion and prompt adherence), Griffin (15 credits, 5 s, highest fidelity) or Ignis (1.5 credits/s, keeps the original motion: for appearance edits). **Duration** keeps the source's length unless you pick one
+- **Edit with a Prompt**: one short change per edit ("make the sword glow", under about 50 words), with up to 5 optional **Reference Images** (two, at most three, work best). **Model**: Hydra 2 (3 credits/s, best motion and prompt adherence), Griffin (15 credits, 5 s, for highly detailed sprites with fast motion) or Ignis (1.5 credits/s, keeps the original motion: for appearance edits). **Duration** keeps the source's length unless you pick one
 - **Outpaint**: extends the frame beyond its borders, for a sprite cut off at the edge; Ludo picks the extra margin. A prompt is optional
 - **Fix Loop**: regenerates only the seam of a loop that jumps; the other frames look the same. No prompt
-- **Improve**: re-renders the animation with finer detail (the pass Hydra+ runs). Only a sheet generated with Hydra, and not one improved already. No prompt
+- **Improve**: re-renders the animation with finer detail (the pass Hydra+ runs). Only a sheet generated with the legacy Hydra, and not one improved already. No prompt
 
 Outpaint, Fix Loop and Improve cost 1 credit per second of the source's video. **Frames**, **Frame Size**, **Crop to Content**, **Use Pixel Grid** and **Snap Colors** keep the source's settings unless you change them; **GIF** and **Normal Map** (0.5 credits) are optional. Edit the original rather than an edit's result: apart from Fix Loop every edit re-renders the whole animation, so colours and detail drift with each pass. **Save Spritesheet** saves the result; the original is kept.
 
@@ -1251,8 +1256,8 @@ Any perspective, Side-Scroll, Isometric, High Angle, Top-Down, 2.5D, First-Perso
 
 | Model | Best for | Durations |
 |-------|----------|-----------|
-| Hydra (default) | Most animations; also generates a sound effect | 3, 3.5, 4, 4.5, 5 s |
-| Griffin | Highest resolution and best image fidelity (10 credits per animation) | 5 s |
+| Hydra 2 (default) | Most animations; also generates a sound effect | 3, 3.5, 4, 4.5, 5 s |
+| Griffin | Highly detailed sprites with fast motion (10 credits per animation) | 5 s |
 | Ignis | Simple body shapes and simple actions, lowest cost | 1 - 5 s (0.5 s steps) |
 | Ignis Pixel | Low-res pixel art | 1 - 5 s (0.5 s steps) |
 
